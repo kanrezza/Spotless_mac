@@ -2,7 +2,7 @@
 
 Công cụ dọn dung lượng cho macOS, chạy hoàn toàn trên máy bạn. Một file Python duy nhất (chỉ dùng thư viện chuẩn), giao diện giống mục **Dung lượng** của macOS, có xem trước ảnh/tài liệu và giải thích "nên hay không nên xóa" cho từng mục.
 
-- Không gửi dữ liệu ra ngoài, không cần mạng. Máy chủ chỉ nghe trên `127.0.0.1` với mã bí mật ngẫu nhiên mỗi lần chạy.
+- Không gửi dữ liệu ra ngoài, không cần mạng. Máy chủ chỉ nghe trên `127.0.1.1` với mã bí mật ngẫu nhiên mỗi lần chạy.
 - Mặc định **chuyển vào Thùng rác**; xóa vĩnh viễn chỉ khi bạn chọn.
 - Chỉ xóa được những mục chính app vừa quét ra (API chỉ nhận id do app cấp, không nhận đường dẫn tùy ý).
 

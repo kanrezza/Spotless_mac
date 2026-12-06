@@ -11,3 +11,8 @@
 
 ## Kiểm thử
 `tests/test_space.py` (30 kiểm tra), `tests/ui_space.js`. Lưu ý: `clonefile` và `ditto` chỉ có trên macOS — kiểm thử trên Linux thay bằng bản sao thường và `cp -a`, phần điều phối vẫn được kiểm tra đầy đủ.
+
+## Sửa trong v7.0.1 (từ phản hồi thực tế)
+- **Dọn được qua liên kết sang ổ ngoài**: trước đây mọi đường dẫn mà `realpath` nằm ngoài thư mục nhà đều bị từ chối, nên thư mục đã chuyển sang ổ ngoài (ví dụ `~/.gradle` → `/Volumes/BIWIN/AndroidDev/gradle`) không dọn được — mâu thuẫn với chính tính năng “Chuyển sang ổ khác”. Nay cho phép khi: đường dẫn hợp lý nằm trong thư mục nhà, liên kết dẫn ra ngoài cũng nằm trong thư mục nhà, đích nằm trên một ổ gắn ngoài thật (khác thiết bị với ổ khởi động) và sâu hơn gốc ổ ít nhất một cấp.
+- **Thùng rác của ổ ngoài**: `os.rename` không đi qua ổ khác được, nên mục nằm trên ổ ngoài được chuyển vào `.Trashes/<uid>` của chính ổ đó; Hoàn tác đọc được cả hai nơi.
+- **Dọn ruột thư mục được bảo vệ**: `~/Library/Logs` nằm trong danh sách bảo vệ (không được xóa cả thư mục) nhưng lại được đề xuất dọn, nên luôn bị bỏ qua. Nay `kind="clear_dir"` có kiểm tra riêng (`clear_ok`): giữ nguyên thư mục, chỉ xóa nội dung, và bỏ qua mục nằm trong danh sách Luôn giữ.

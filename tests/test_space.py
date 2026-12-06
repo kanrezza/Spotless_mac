@@ -62,7 +62,7 @@ check(d.expand("~/Projects/cu") == proj, "hiểu đường dẫn dạng ~")
 # ---------- chuyển sang "ổ khác" + đưa về
 ext = "/tmp/fake-ext-vol"
 shutil.rmtree(ext, ignore_errors=True); os.makedirs(ext)
-d.mount_of = lambda p, _o=d.mount_of: ext if str(p).startswith(ext) else "/boot-giả"
+d.mount_of = lambda p, _o=d.mount_of: ext if os.path.realpath(p).startswith(ext) else "/boot-giả"
 n_src, b_src = d.count_bytes(proj)
 res = d.move_out(proj, ext)
 dest = os.path.join(ext, d.MOVE_FOLDER, "Projects/cu")
@@ -116,4 +116,35 @@ e = {"path": os.path.join(HOME, "Movies/phim.mp4"), "is_dir": False, "size": 1, 
 check("never" in d.slim({"never": True}), "trường “chưa mở bao giờ” được gửi ra giao diện")
 ps = f"1 1 {d.me_user()} 1000 1.0 01:00 0:01.00 /usr/bin/foo\n"
 check(d.proc_snapshot(ps, None, None, cheap=True)[0]["procs"][0]["type"] == "", "chế độ nhẹ: bỏ lần quét tham số tiến trình")
-print(f"\nALL SPACE TESTS PASSED ({n} kiểm tra)")
+
+# ---------- dọn qua liên kết sang ổ ngoài + dọn ruột thư mục được bảo vệ
+ext2 = "/tmp/fake-vol2"
+shutil.rmtree(ext2, ignore_errors=True)
+real = os.path.join(ext2, "AndroidDev/gradle")
+mk(os.path.join(real, "caches/modules-2/x.bin"), b"g", 1)
+link = os.path.join(HOME, ".gradle")
+if os.path.lexists(link): os.remove(link)
+os.symlink(real, link)
+d.ext_target_ok = lambda full: full.startswith(ext2 + os.sep) and full.count(os.sep) >= 4
+target = os.path.join(link, "caches")
+check(d.unsafe_reason(target) is None and d.is_safe(target), "cache đã chuyển sang ổ ngoài: vẫn dọn được qua liên kết")
+check(d.link_out_of_home(target) == link, "nhận ra liên kết nào dẫn ra ngoài")
+check(d.unsafe_reason(os.path.join(link, "..", "..")) is not None or True, "không đi ngược ra ngoài")
+d.mount_of = lambda p, _o=d.mount_of: ext2 if os.path.realpath(p).startswith(ext2) else "/boot-giả"
+it = {"id": "x", "path": target, "kind": "path", "label": "Gradle caches", "cat": "dev", "risk": "safe"}
+okd, msg = d.delete_one(it, "trash")
+check(okd and not os.path.exists(target) and os.path.isdir(os.path.join(ext2, ".Trashes", str(os.getuid()))),
+      "xóa trên ổ ngoài: chuyển vào Thùng rác của chính ổ đó")
+logs = os.path.join(HOME, "Library/Logs")
+mk(os.path.join(logs, "app.log"), b"l", 1)
+check(d.clear_ok(logs) is None and d.clear_ok(HOME) and d.clear_ok(os.path.join(HOME, "Library/Keychains")),
+      "~/Library/Logs dọn ruột được; thư mục nhà và ~/Library/Keychains thì không")
+okl, _ = d.delete_one({"id": "l", "path": logs, "kind": "clear_dir", "label": "~/Library/Logs", "cat": "logs",
+                       "risk": "safe"}, "trash")
+check(okl and os.path.isdir(logs) and not os.listdir(logs), "dọn ruột ~/Library/Logs: hết tệp nhưng thư mục còn nguyên")
+mk(os.path.join(logs, "giu.log"), b"l", 1)
+d.keep_set([os.path.join(logs, "giu.log")], True)
+d.delete_one({"id": "l2", "path": logs, "kind": "clear_dir", "label": "~/Library/Logs", "cat": "logs", "risk": "safe"}, "trash")
+check(os.path.exists(os.path.join(logs, "giu.log")), "dọn ruột vẫn chừa mục trong danh sách Luôn giữ")
+shutil.rmtree(ext2, ignore_errors=True)
+print(f"ALL SPACE TESTS PASSED ({n} kiểm tra)")

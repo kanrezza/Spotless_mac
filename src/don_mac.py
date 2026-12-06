@@ -40,7 +40,7 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "7.0.0"
+VERSION = "7.0.1"
 APP_NAME = "Spotless Mac"
 LEGACY_APP_NAMES = ("Dọn Mac",)  # tên cũ: bị gỡ khi cài bản mới (giữ nguyên mã gói/dữ liệu)
 APP_BUNDLE_ID = "local.donmac.app"
@@ -1438,19 +1438,37 @@ def remove_path(p):
 MOVED = []  # [(đường dẫn gốc, đường dẫn trong Thùng rác)] của thao tác đang chạy, dùng cho Hoàn tác
 
 
+def trash_dir_for(p):
+    """Thùng rác dùng cho một mục: ~/.Trash, hoặc .Trashes của chính ổ ngoài (đổi tên không qua ổ khác được)."""
+    try:
+        same = os.lstat(p).st_dev == os.stat(HOME).st_dev and mount_of(p) == mount_of(HOME)
+    except OSError:
+        same = True
+    if same:
+        return TRASH
+    mp = mount_of(p)
+    d = os.path.join(mp, ".Trashes", str(os.getuid()))
+    try:
+        os.makedirs(d, exist_ok=True)
+        return d
+    except OSError:
+        return os.path.join(mp, ".SpotlessMac Trash")
+
+
 def move_to_trash(p):
-    """Đổi tên vào ~/.Trash (cùng ổ đĩa, không sao chép). Ghi lại cặp đường dẫn để hoàn tác."""
+    """Đổi tên vào Thùng rác (cùng ổ đĩa, không sao chép). Ghi lại cặp đường dẫn để hoàn tác."""
     name = os.path.basename(p.rstrip("/"))
-    dest = os.path.join(TRASH, name)
+    tdir = trash_dir_for(p)
+    dest = os.path.join(tdir, name)
     if os.path.lexists(dest):
         base, ext = os.path.splitext(name)
         stamp = time.strftime("%H.%M.%S")
-        dest = os.path.join(TRASH, f"{base} {stamp}{ext}")
+        dest = os.path.join(tdir, f"{base} {stamp}{ext}")
         i = 2
         while os.path.lexists(dest):
-            dest = os.path.join(TRASH, f"{base} {stamp} {i}{ext}")
+            dest = os.path.join(tdir, f"{base} {stamp} {i}{ext}")
             i += 1
-    os.makedirs(TRASH, exist_ok=True)
+    os.makedirs(tdir, exist_ok=True)
     os.rename(p, dest)
     MOVED.append((p, dest))
     return dest
@@ -1476,6 +1494,27 @@ def run_admin(shell):
     return False, err[-300:]
 
 
+def ext_target_ok(full):
+    """Đích của liên kết có nằm trên một ổ gắn ngoài, đủ sâu để không chạm vào gốc ổ không."""
+    if not full.startswith("/Volumes/"):
+        return False
+    parts = [x for x in full[len("/Volumes/"):].split(os.sep) if x]
+    if len(parts) < 2:
+        return False  # không đụng vào gốc ổ hoặc thư mục cấp một của ổ
+    try:
+        return os.stat(os.path.join("/Volumes", parts[0])).st_dev != os.stat("/").st_dev
+    except OSError:
+        return False
+
+
+def link_out_of_home(p):
+    """Liên kết nằm trong thư mục nhà đã dẫn ra ngoài (None nếu không có)."""
+    link = os.path.dirname(p)
+    while link.startswith(HOME + os.sep) and not os.path.islink(link):
+        link = os.path.dirname(link)
+    return link if (os.path.islink(link) and link.startswith(HOME + os.sep)) else None
+
+
 def unsafe_reason(p):
     """Lý do không được xóa (None = an toàn). Nói rõ để người dùng biết vì sao bị bỏ qua."""
     logical = os.path.normpath(p)
@@ -1484,10 +1523,10 @@ def unsafe_reason(p):
     parent = os.path.realpath(os.path.dirname(p))
     full = os.path.join(parent, os.path.basename(p))
     if not full.startswith(HOME + os.sep):
-        link = os.path.dirname(p)
-        while link.startswith(HOME + os.sep) and not os.path.islink(link):
-            link = os.path.dirname(link)
-        via = f" qua liên kết {home_short(link)}" if os.path.islink(link) else ""
+        link = link_out_of_home(p)
+        if link and ext_target_ok(full):
+            return None  # bạn đã chuyển thư mục này sang ổ ngoài rồi để lại liên kết — vẫn dọn được
+        via = f" qua liên kết {home_short(link)}" if link else ""
         return f"thực chất nằm ở {full}{via}, ngoài thư mục nhà, nên Spotless Mac không tự xóa"
     if full in PROTECTED:
         return "là thư mục được bảo vệ"
@@ -1509,11 +1548,29 @@ def app_running(p):
     return bool(r and r.returncode == 0)
 
 
+def clear_ok(p):
+    """Được phép dọn RUỘT thư mục này không (bản thân thư mục vẫn được giữ lại)."""
+    logical = os.path.normpath(p)
+    if not logical.startswith(HOME + os.sep):
+        return f"nằm ngoài thư mục nhà ({logical})"
+    if logical in (HOME, LIB) or logical.startswith(NO_DELETE_PREFIX):
+        return "là thư mục gốc, không dọn kiểu này được"
+    full = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+    if (full + os.sep).startswith(LIB + os.sep) and not (full + os.sep).startswith(LIB_OK):
+        return "nằm trong ~/Library nhưng không thuộc nhóm được phép dọn"
+    if not os.path.isdir(p):
+        return "không còn là thư mục"
+    return None
+
+
 def clear_dir(p):
     errs = 0
     for n in listdir(p):
+        c = os.path.join(p, n)
+        if keep_conflict(c):
+            continue  # đang trong danh sách Luôn giữ
         try:
-            if not remove_path(os.path.join(p, n)):
+            if not remove_path(c):
                 errs += 1
         except OSError:
             errs += 1
@@ -1562,6 +1619,12 @@ def delete_one(it, mode):
                     return False, msg
         bad = trash_extras(it.get("extra"))
         return True, "Đã chuyển vào Thùng rác" + (f" ({bad} mục dữ liệu không chuyển được)" if bad else "")
+    if kind == "clear_dir":
+        why = clear_ok(p)
+        if why:
+            return False, "Bỏ qua: " + why + ". Hãy dọn bằng Finder (Hiện trong Finder)."
+        errs = clear_dir(p)
+        return errs == 0, "" if errs == 0 else f"{errs} mục không xóa được"
     if not is_safe(p):
         return False, "Bỏ qua: " + unsafe_reason(p) + ". Hãy xóa bằng Finder (Hiện trong Finder) hoặc trong app quản lý nó."
     if kind == "prune_old":
@@ -1571,9 +1634,6 @@ def delete_one(it, mode):
         days = max(1, min(int(it.get("days") or 30), 3650))
         n, freed = prune_old(p, days, rules[p])
         return True, f"Đã xóa vĩnh viễn {n} file cũ hơn {days} ngày ({human(freed)})"
-    if kind == "clear_dir":
-        errs = clear_dir(p)
-        return errs == 0, "" if errs == 0 else f"{errs} mục không xóa được"
     if not os.path.lexists(p):
         return True, "Đã không còn tồn tại"
     if mode == "permanent":
@@ -4783,7 +4843,8 @@ def undo_batch(batch):
                 continue
             orig, dest = pair
             name = os.path.basename(orig.rstrip("/")) or orig
-            if not (dest.startswith(TRASH + "/") and orig.startswith(HOME + "/")):
+            in_trash = dest.startswith(TRASH + "/") or "/.Trashes/" in dest or "/.SpotlessMac Trash/" in dest
+            if not (in_trash and (orig.startswith(HOME + "/") or ext_target_ok(orig))):
                 skipped.append(f"{name}: đường dẫn không hợp lệ")
                 continue
             if not os.path.lexists(dest):
