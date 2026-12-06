@@ -29,6 +29,7 @@ import re
 import secrets
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,7 +40,7 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "6.4.0"
+VERSION = "7.0.0"
 APP_NAME = "Spotless Mac"
 LEGACY_APP_NAMES = ("Dọn Mac",)  # tên cũ: bị gỡ khi cài bản mới (giữ nguyên mã gói/dữ liệu)
 APP_BUNDLE_ID = "local.donmac.app"
@@ -861,6 +862,7 @@ def enrich_mdls(entries):
             kind, used = parts[2 * j].strip(), parts[2 * j + 1].strip()
             if kind and kind != "(null)":
                 e["kind"] = kind
+            e["never"] = not used or used == "(null)"
             if used and used != "(null)":
                 try:
                     e["used"] = calendar.timegm(time.strptime(used[:19], "%Y-%m-%d %H:%M:%S"))
@@ -1778,7 +1780,7 @@ def item_by_id(i):
 
 # ------------------------------------------------------------------ 003: công cụ quét theo yêu cầu
 def slim(e):
-    return {k: e.get(k) for k in ("id", "name", "path", "size", "mtime", "used", "deletable", "kept", "preview", "kind")}
+    return {k: e.get(k) for k in ("id", "name", "path", "size", "mtime", "used", "deletable", "kept", "preview", "kind", "never")}
 
 
 def iter_user_files(step=None, skip_hidden=True):
@@ -2861,9 +2863,10 @@ def mem_summary(vm=None, total=None, swap=None, level=None):
             "swap_used": int(sw.get("used", 0)), "swap_total": int(sw.get("total", 0)), "pressure": lv}
 
 
-def proc_snapshot(ps_main=None, ps_args=None, mem=None):
+def proc_snapshot(ps_main=None, ps_args=None, mem=None, cheap=False):
+    """cheap=True: bỏ lần gọi ps thứ hai (không phân loại tiến trình con của trình duyệt) — dùng cho thanh menu, theo dõi nền."""
     rows = parse_ps(ps_main if ps_main is not None else ps_text("pid=,ppid=,uid=,rss=,pcpu=,etime=,time=,comm="))
-    types = parse_args(ps_args if ps_args is not None else ps_text("pid=,args="))
+    types = {} if (cheap and ps_args is None) else parse_args(ps_args if ps_args is not None else ps_text("pid=,args="))
     me = me_user()
     mine = bundle_path()
     protect = {os.getpid(), os.getppid()}
@@ -3879,14 +3882,14 @@ def battery_runtime(b, apps, groups=None, rows=None):
             "screen": int(wh_left / max(base * 0.75, 1) * 60)}
 
 
-def power_page():
+def power_page(light=False):
     b = battery_info()
     hw = hw_model() if sys.platform == "darwin" else {}
     rec, cadv = charger_advice(hw, (b or {}).get("adapter_w"))
     pm = sh(["pmset", "-g"])
     m = re.search(r"lowpowermode\s+(\d)", pm)
-    groups = proc_snapshot(mem=None)
-    apps = energy_apps(groups)
+    groups = proc_snapshot(mem=None, cheap=light)
+    apps = [] if light else energy_apps(groups)
     tips = []
     if b and b["lv"] in ("bad", "warn") and apps:
         heavy = [a for a in apps if not a["system"]][:3]
@@ -3895,7 +3898,7 @@ def power_page():
     if any(a["stuck"] for a in apps):
         tips.append("Có tiến trình bị kẹt đang đốt CPU: buộc dừng nó ở tab Hoạt động là giảm điện ngay.")
     return {"battery": b, "hw": hw, "charger_rec": rec, "charger_advice": cadv, "low_power": (m.group(1) == "1") if m else None,
-            "apps": apps, "tips": tips, "runtime": battery_runtime(b, apps, groups), "t": time.time()}
+            "apps": apps, "tips": tips, "runtime": battery_runtime(b, apps, groups), "light": light, "t": time.time()}
 
 
 # ---- thông báo + theo dõi nền
@@ -3959,11 +3962,17 @@ def read_jsonl(name, limit=1000):
     return out
 
 
+_METRIC_LAST = [0.0]
+
+
 def record_metric(mem=None, batt=None, force=False):
     """Ghi một mẫu (ổ đĩa, RAM, pin) tối đa mỗi 30 phút vào metrics.jsonl; giữ 60 ngày."""
-    st = read_json(wpath("metrics_state.json"), {})
     now = time.time()
+    if not force and now - _METRIC_LAST[0] < 1700:
+        return False
+    st = read_json(wpath("metrics_state.json"), {})
     if not force and now - st.get("last", 0) < 1700:
+        _METRIC_LAST[0] = st.get("last", 0)
         return False
     try:
         d = shutil.disk_usage(HOME)
@@ -3988,6 +3997,7 @@ def record_metric(mem=None, batt=None, force=False):
     except OSError:
         return False
     st["last"] = now
+    _METRIC_LAST[0] = now
     write_json(wpath("metrics_state.json"), st)
     return True
 
@@ -4077,7 +4087,14 @@ def watch_once(now=None, ps_main=None, batt=None, level=None, th=None, free=None
     else:
         sustained(st, "slow", False, now, 0, 0)
     if cfg["heat"]:
-        t = th if th is not None else thermal(batt=b)
+        if th is None:
+            top = sorted(rows, key=lambda r: -r["cpu"])[:8]
+            cheap_groups = [{"key": str(r["pid"]), "label": os.path.basename(r["path"]), "cpu": r["cpu"], "avg": 0,
+                             "system": is_sys_path(r["path"]), "procs": [], "info": {}, "n": 1, "browser": "",
+                             "bid": "", "bundle": "", "can_quit": False, "flags": []} for r in top]
+            t = thermal(cheap_groups, batt=b)
+        else:
+            t = th
         hot = (t.get("sources") or [{}])[0].get("label", "")
         if sustained(st, "heat", t["state"] == "throttle", now, mins * 60, 2 * 3600):
             events.append(("heat", f"Máy nóng nên macOS đang ép CPU chạy chậm lại ({t['msg']})."
@@ -4208,7 +4225,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         item.menu = menu
         refresh()
-        Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             self?.refresh()
         }
     }
@@ -4321,7 +4338,7 @@ def mini_status(groups=None, mem=None, batt=None):
     """Dữ liệu cho biểu tượng thanh menu: tiêu đề ngắn, vài dòng tóm tắt, hành động nhanh."""
     mem = mem if mem is not None else mem_summary()
     batt = batt if batt is not None else battery_info(light=True)
-    groups = groups if groups is not None else proc_snapshot(mem=mem)
+    groups = groups if groups is not None else proc_snapshot(mem=mem, cheap=True)
     ncpu = os.cpu_count() or 1
     cpu = min(100.0, sum(g["cpu"] for g in groups) / ncpu)
     stuck = [(p, g) for g in groups for p in g["procs"] if any(f["lv"] == "bad" for f in p["flags"]) and p["killable"]]
@@ -5366,6 +5383,544 @@ TOOLS["dev2"] = {"running": False, "step": "", "done": False, "data": None, "err
 TOOL_FUNCS["dev2"] = scan_dev_deep
 
 
+# ------------------------------------------------------------------ 007: tối ưu dung lượng (clone, chuyển ổ, nén, bản đồ, chưa mở, giải phóng)
+CLONE_SUFFIX = ".donmac-clone-tmp"
+MOVE_FOLDER = "Spotless Mac"
+_FS = {}
+
+
+def mount_of(path):
+    p = os.path.realpath(path)
+    while p != "/" and not os.path.ismount(p):
+        p = os.path.dirname(p)
+    return p
+
+
+def fs_type(path):
+    """Loại hệ thống tệp của volume chứa path (apfs, hfs, exfat…); "" nếu không đọc được."""
+    mp = mount_of(path)
+    if mp not in _FS:
+        t = ""
+        r = run(["diskutil", "info", "-plist", mp], 20)
+        if r and r.returncode == 0:
+            try:
+                d = plistlib.loads(r.stdout.encode("utf-8"))
+                t = str(d.get("FilesystemType") or d.get("FilesystemName") or "").lower()
+            except Exception:
+                t = ""
+        _FS[mp] = "apfs" if "apfs" in t else t
+    return _FS[mp]
+
+
+def clone_file(src, dst):
+    """Bản sao chia sẻ khối dữ liệu của APFS (clonefile của macOS): không tốn thêm dung lượng."""
+    x = _libsys()
+    if x:
+        ctypes, lib = x
+        try:
+            fn = lib.clonefile
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+            if fn(src.encode("utf-8"), dst.encode("utf-8"), 0) == 0:
+                return True
+        except (AttributeError, OSError):
+            pass
+    r = run(["cp", "-c", src, dst], 300)
+    return bool(r and r.returncode == 0)
+
+
+def dedupe_clone(gids):
+    """Gộp các bản trùng về cùng dữ liệu bằng clone của APFS: giữ nguyên mọi đường dẫn, vẫn lấy lại chỗ."""
+    gids = [g for g in (gids or []) if isinstance(g, str)][:300]
+    if not gids:
+        return {"ok": False, "error": "Chưa chọn nhóm nào."}
+    if fs_type(HOME) != "apfs":
+        return {"ok": False, "error": "Ổ này không phải định dạng APFS nên không gộp bằng clone được. "
+                                      "Cách duy nhất để lấy lại chỗ là xóa bớt bản trùng."}
+    vol = mount_of(HOME)
+    try:
+        before = shutil.disk_usage(vol).free
+    except OSError:
+        before = None
+    kept = set(kept_paths())
+    done, freed_est, skipped = 0, 0, []
+    for gid in gids:
+        with LOCK:
+            members = list(DUP_GROUPS.get(gid) or [])
+            keep_id = DUP_KEEP.get(gid)
+        if not members or keep_id not in ENTRIES:
+            skipped.append("Một nhóm không còn trong kết quả quét; hãy quét lại.")
+            continue
+        keeper = ENTRIES[keep_id]["path"]
+        try:
+            kst = os.lstat(keeper)
+            khash = hash_file(keeper)
+        except OSError as e:
+            skipped.append(f"{os.path.basename(keeper)}: {e}")
+            continue
+        for mid in members:
+            if mid == keep_id or mid not in ENTRIES:
+                continue
+            p = ENTRIES[mid]["path"]
+            name = os.path.basename(p)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                skipped.append(f"{name}: không còn trên máy")
+                continue
+            if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                skipped.append(f"{name}: không phải tệp thường")
+                continue
+            if st.st_dev != kst.st_dev:
+                skipped.append(f"{name}: nằm ở ổ khác với bản giữ lại")
+                continue
+            if st.st_ino == kst.st_ino:
+                continue  # đã dùng chung dữ liệu
+            if st.st_size != kst.st_size or p in kept or keeper in kept:
+                skipped.append(f"{name}: " + ("đang trong danh sách Luôn giữ" if p in kept else "dung lượng đã đổi"))
+                continue
+            try:
+                if hash_file(p) != khash:
+                    skipped.append(f"{name}: nội dung đã thay đổi, không còn trùng")
+                    continue
+            except OSError as e:
+                skipped.append(f"{name}: {e}")
+                continue
+            tmp = p + CLONE_SUFFIX
+            try:
+                if os.path.lexists(tmp):
+                    os.remove(tmp)
+                if not clone_file(keeper, tmp):
+                    skipped.append(f"{name}: máy không tạo được bản clone")
+                    continue
+                shutil.copystat(p, tmp)
+                os.replace(tmp, p)
+            except OSError as e:
+                skipped.append(f"{name}: {e}")
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                continue
+            done += 1
+            freed_est += st.st_size
+    real = None
+    if before is not None and done:
+        try:
+            real = shutil.disk_usage(vol).free - before
+        except OSError:
+            real = None
+    if done:
+        log_history([{"t": int(time.time()), "label": f"Gộp {done} bản trùng bằng clone APFS", "size": freed_est,
+                      "mode": "clone", "kind": "clone", "src": "clone", "batch": uuid.uuid4().hex[:12]}])
+    return {"ok": done > 0, "done": done, "freed": freed_est, "real": real, "skipped": skipped[:20],
+            "error": "" if done else "Không gộp được bản nào."}
+
+
+# ---- chuyển sang ổ ngoài / nén
+def external_volumes():
+    out = []
+    try:
+        boot = os.stat("/").st_dev
+    except OSError:
+        boot = None
+    for n in listdir("/Volumes"):
+        p = os.path.join("/Volumes", n)
+        try:
+            if os.path.islink(p) or not os.path.isdir(p) or os.stat(p).st_dev == boot:
+                continue
+            u = shutil.disk_usage(p)
+        except OSError:
+            continue
+        out.append({"name": n, "path": p, "free": u.free, "total": u.total, "writable": os.access(p, os.W_OK),
+                    "fs": fs_type(p)})
+    out.sort(key=lambda v: -v["free"])
+    return out
+
+
+def expand(p):
+    p = (p or "").strip()
+    if p.startswith("~"):
+        p = HOME + p[1:]
+    return os.path.realpath(p) if p else ""
+
+
+def movable(path):
+    """(được phép?, lý do) — chặn những chỗ chuyển đi sẽ làm hỏng máy hoặc hỏng app."""
+    p = os.path.realpath(path)
+    if not p.startswith(HOME + os.sep):
+        return False, "Chỉ chuyển được thứ nằm trong thư mục nhà của bạn."
+    if not os.path.exists(p):
+        return False, "Không còn trên máy."
+    if os.path.islink(path):
+        return False, "Đây đã là một liên kết."
+    if p.endswith(".app"):
+        return False, "Đừng chuyển ứng dụng: macOS sẽ không mở được. Hãy gỡ nó ở tab Công cụ nếu không dùng."
+    rel = p[len(HOME) + 1:]
+    top = rel.split(os.sep)[0]
+    if p in (DATA_DIR, TRASH) or p.startswith(DATA_DIR + os.sep) or p.startswith(TRASH + os.sep):
+        return False, "Đây là dữ liệu của Spotless Mac hoặc Thùng rác."
+    if rel.startswith("Library/") and not rel.startswith(("Library/Caches/", "Library/Developer/", "Library/Android/")):
+        return False, ("Thư mục trong ~/Library là dữ liệu app đang chạy; chuyển đi dễ làm app lỗi. "
+                       "Chỉ nên chuyển dữ liệu của bạn, hoặc Library/Caches, Library/Developer, Library/Android.")
+    if top in ("Library",) and rel == top:
+        return False, "Không chuyển cả thư mục Library."
+    if p.endswith((".photoslibrary", ".tvlibrary", ".musiclibrary")) or "/Mobile Documents" in p or "/CloudStorage/" in p:
+        return False, "Thư viện Ảnh/Nhạc và thư mục đám mây phải chuyển bằng chính app của chúng."
+    return True, ""
+
+
+def copy_tree(src, dst):
+    """Chép nguyên vẹn (ditto giữ cả metadata và resource fork của macOS)."""
+    cmd = ["ditto", src, dst] if shutil.which("ditto") else ["cp", "-a", src, dst]
+    return run(cmd, 7200)
+
+
+def count_bytes(path):
+    n, b = 0, 0
+    if os.path.isfile(path) and not os.path.islink(path):
+        return 1, os.lstat(path).st_size
+    for root, dirs, files in os.walk(path, followlinks=False):
+        for f in files:
+            n += 1
+            try:
+                b += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return n, b
+
+
+def moved_list():
+    c = load_cfg().get("moved")
+    return [x for x in c if isinstance(x, dict)] if isinstance(c, list) else []
+
+
+def _moved_save(rows):
+    c = load_cfg()
+    c["moved"] = rows[-200:]
+    save_cfg(c)
+
+
+def move_out(path, dest_root, step=None):
+    """Chuyển một thư mục sang ổ khác rồi để lại liên kết ở chỗ cũ."""
+    step = step or (lambda *_: None)
+    path = expand(path)
+    ok, why = movable(path)
+    if not ok:
+        return {"ok": False, "error": why}
+    src = path
+    if not dest_root or not os.path.isdir(dest_root) or not os.access(dest_root, os.W_OK):
+        return {"ok": False, "error": "Ổ đích không ghi được. Hãy cắm ổ và chọn lại."}
+    if os.path.realpath(dest_root).startswith(HOME + os.sep) or mount_of(dest_root) == mount_of(src):
+        return {"ok": False, "error": "Ổ đích phải là một ổ khác, nếu không thì không lấy lại được chỗ nào."}
+    rel = src[len(HOME) + 1:]
+    dest = os.path.join(dest_root, MOVE_FOLDER, rel)
+    if os.path.lexists(dest):
+        return {"ok": False, "error": f"Ổ đích đã có sẵn “{home_short(dest)}”. Hãy đổi tên hoặc xóa nó trước."}
+    step("Đang đo dung lượng…")
+    n_src, b_src = count_bytes(src)
+    try:
+        if shutil.disk_usage(dest_root).free < b_src * 1.03 + 50 * MB:
+            return {"ok": False, "error": "Ổ đích không đủ chỗ."}
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    step(f"Đang chép {hd(b_src)} sang {os.path.basename(dest_root)}…")
+    r = copy_tree(src, dest)
+    if not r or r.returncode != 0:
+        shutil.rmtree(dest, ignore_errors=True)
+        return {"ok": False, "error": "Chép không thành công: " + ((r.stderr or "").strip()[:200] if r else "quá thời gian")}
+    step("Đang kiểm tra bản chép…")
+    n_dst, b_dst = count_bytes(dest)
+    if n_dst != n_src or abs(b_dst - b_src) > max(4096, b_src * 0.001):
+        shutil.rmtree(dest, ignore_errors=True)
+        return {"ok": False, "error": f"Bản chép không khớp ({n_dst}/{n_src} tệp). Không đụng gì tới bản gốc."}
+    step("Đang dọn bản gốc và tạo liên kết…")
+    MOVED.clear()
+    try:
+        trashed = move_to_trash(src)
+    except OSError as e:
+        return {"ok": False, "error": f"Không chuyển được bản gốc vào Thùng rác: {e}. Bản chép vẫn nằm ở ổ đích."}
+    pairs = [list(x) for x in MOVED]
+    MOVED.clear()
+    try:
+        os.symlink(dest, src)
+    except OSError as e:
+        return {"ok": False, "error": f"Đã chép xong nhưng không tạo được liên kết: {e}. Bản gốc đang ở Thùng rác."}
+    rows = moved_list()
+    rows.append({"src": src, "dest": dest, "t": int(time.time()), "size": b_src, "n": n_src, "trash": trashed})
+    _moved_save(rows)
+    log_history([{"t": int(time.time()), "label": f"Chuyển {os.path.basename(src)} sang {os.path.basename(dest_root)}",
+                  "size": b_src, "path": home_short(src), "mode": "trash", "kind": "moveout", "src": "moveout",
+                  "batch": uuid.uuid4().hex[:12], "moved": pairs}])
+    forget_path(src)
+    return {"ok": True, "dest": dest, "size": b_src, "n": n_src,
+            "note": "Bản gốc đang nằm trong Thùng rác — dọn Thùng rác thì mới thực sự lấy lại dung lượng."}
+
+
+def move_back(src):
+    """Đưa thư mục đã chuyển về lại ổ trong máy."""
+    rows = moved_list()
+    row = next((r for r in rows if r.get("src") == src), None)
+    if not row:
+        return {"ok": False, "error": "Không có ghi nhận về mục này."}
+    dest = row["dest"]
+    if not os.path.exists(dest):
+        return {"ok": False, "error": "Không thấy bản ở ổ ngoài. Hãy cắm ổ rồi thử lại."}
+    if os.path.lexists(src) and not os.path.islink(src):
+        return {"ok": False, "error": "Chỗ cũ đã có thứ khác, không ghi đè."}
+    try:
+        if shutil.disk_usage(HOME).free < (row.get("size") or 0) * 1.03 + 50 * MB:
+            return {"ok": False, "error": "Ổ trong máy không đủ chỗ để đưa về."}
+    except OSError:
+        pass
+    tmp = src + ".donmac-back"
+    r = copy_tree(dest, tmp)
+    if not r or r.returncode != 0:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return {"ok": False, "error": "Chép về không thành công."}
+    try:
+        if os.path.islink(src):
+            os.remove(src)
+        os.replace(tmp, src)
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
+    shutil.rmtree(dest, ignore_errors=True)
+    _moved_save([r2 for r2 in rows if r2.get("src") != src])
+    return {"ok": True, "note": "Đã đưa về máy và xóa bản trên ổ ngoài."}
+
+
+def compress_estimate(path, sample=40):
+    """Ước tính nén được bao nhiêu, bằng cách thử nén một ít tệp thật."""
+    import zlib
+    raw = comp = 0
+    files = []
+    if os.path.isfile(path):
+        files = [path]
+    else:
+        for root, dirs, fs in os.walk(path, followlinks=False):
+            for f in fs:
+                files.append(os.path.join(root, f))
+                if len(files) >= 400:
+                    break
+            if len(files) >= 400:
+                break
+    step = max(1, len(files) // sample)
+    for p in files[::step][:sample]:
+        try:
+            with open(p, "rb") as f:
+                b = f.read(1024 * 1024)
+        except OSError:
+            continue
+        if not b:
+            continue
+        raw += len(b)
+        comp += len(zlib.compress(b, 6))
+    ratio = (comp / raw) if raw else 1.0
+    n, total = count_bytes(path)
+    return {"ratio": round(ratio, 3), "n": n, "size": total, "est": int(total * ratio),
+            "save": int(total * (1 - ratio)), "sampled": raw}
+
+
+def archive_list():
+    c = load_cfg().get("archives")
+    return [x for x in c if isinstance(x, dict)] if isinstance(c, list) else []
+
+
+def compress_dir(path, dest_root=None, step=None):
+    """Nén một thư mục thành .tar.gz rồi chuyển bản gốc vào Thùng rác."""
+    step = step or (lambda *_: None)
+    path = expand(path)
+    ok, why = movable(path)
+    if not ok:
+        return {"ok": False, "error": why}
+    src = path
+    if not os.path.isdir(src):
+        return {"ok": False, "error": "Chỉ nén được thư mục."}
+    parent, name = os.path.dirname(src), os.path.basename(src)
+    out_dir = dest_root if (dest_root and os.path.isdir(dest_root) and os.access(dest_root, os.W_OK)) else parent
+    if out_dir != parent:
+        out_dir = os.path.join(out_dir, MOVE_FOLDER)
+        os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, name + ".tar.gz")
+    if os.path.lexists(out):
+        return {"ok": False, "error": f"Đã có sẵn {home_short(out)}."}
+    n_src, b_src = count_bytes(src)
+    step(f"Đang nén {n_src} tệp ({hd(b_src)})…")
+    r = run(["tar", "-czf", out, "-C", parent, name], 7200)
+    if not r or r.returncode != 0:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        return {"ok": False, "error": "Nén không thành công: " + ((r.stderr or "").strip()[:200] if r else "quá thời gian")}
+    step("Đang kiểm tra tệp nén…")
+    t = run(["tar", "-tzf", out], 3600)
+    if not t or t.returncode != 0:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        return {"ok": False, "error": "Tệp nén đọc lại không được; đã bỏ và giữ nguyên bản gốc."}
+    n_in = sum(1 for ln in t.stdout.splitlines() if ln and not ln.endswith("/"))
+    if n_in < n_src:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        return {"ok": False, "error": f"Tệp nén chỉ có {n_in}/{n_src} tệp. Không đụng gì tới bản gốc."}
+    csize = os.path.getsize(out)
+    MOVED.clear()
+    try:
+        move_to_trash(src)
+    except OSError as e:
+        return {"ok": False, "error": f"Không chuyển được bản gốc vào Thùng rác: {e}. Tệp nén vẫn ở {home_short(out)}."}
+    pairs = [list(x) for x in MOVED]
+    MOVED.clear()
+    rows = archive_list()
+    rows.append({"src": src, "archive": out, "t": int(time.time()), "size": b_src, "csize": csize, "n": n_src})
+    c = load_cfg()
+    c["archives"] = rows[-200:]
+    save_cfg(c)
+    log_history([{"t": int(time.time()), "label": f"Nén {name}", "size": b_src - csize, "path": home_short(src),
+                  "mode": "trash", "kind": "compress", "src": "compress", "batch": uuid.uuid4().hex[:12],
+                  "moved": pairs}])
+    forget_path(src)
+    return {"ok": True, "archive": out, "size": b_src, "csize": csize, "save": b_src - csize,
+            "note": "Bản gốc đang nằm trong Thùng rác — dọn Thùng rác thì mới thực sự lấy lại dung lượng."}
+
+
+def extract_archive(src):
+    row = next((r for r in archive_list() if r.get("src") == src), None)
+    if not row or not os.path.exists(row.get("archive", "")):
+        return {"ok": False, "error": "Không thấy tệp nén. Nếu nó ở ổ ngoài thì hãy cắm ổ."}
+    if os.path.lexists(src):
+        return {"ok": False, "error": "Chỗ cũ đã có thứ khác, không ghi đè."}
+    parent = os.path.dirname(src)
+    os.makedirs(parent, exist_ok=True)
+    r = run(["tar", "-xzf", row["archive"], "-C", parent], 7200)
+    if not r or r.returncode != 0 or not os.path.exists(src):
+        return {"ok": False, "error": "Giải nén không thành công."}
+    try:
+        os.remove(row["archive"])
+    except OSError:
+        pass
+    c = load_cfg()
+    c["archives"] = [x for x in archive_list() if x.get("src") != src]
+    save_cfg(c)
+    return {"ok": True, "note": "Đã giải nén về chỗ cũ và xóa tệp nén."}
+
+
+# ---- bản đồ dung lượng
+TREE_CACHE = {}
+TREE_TTL = 600
+
+
+def tree_children(path, limit=80):
+    """Các mục con của một thư mục kèm dung lượng, để vẽ bản đồ."""
+    path = os.path.realpath(path or HOME)
+    if not path.startswith(HOME) and path != "/" and not path.startswith("/Volumes/"):
+        path = HOME
+    hit = TREE_CACHE.get(path)
+    if hit and time.time() - hit[0] < TREE_TTL:
+        return hit[1]
+    if not os.path.isdir(path):
+        return {"path": path, "children": [], "total": 0, "error": "Không mở được thư mục này."}
+    kids, files, denied = [], 0, 0
+    for n in listdir(path):
+        p = os.path.join(path, n)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            denied += 1
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            kids.append({"name": n, "path": p, "dir": True, "size": 0, "mtime": st.st_mtime})
+        else:
+            files += 1
+            kids.append({"name": n, "path": p, "dir": False, "size": st.st_size, "mtime": st.st_mtime})
+    dirs = [k for k in kids if k["dir"]]
+    if dirs:
+        sizes = du_many([k["path"] for k in dirs])
+        for k, s in zip(dirs, sizes):
+            k["size"] = s
+    kids.sort(key=lambda k: -(k["size"] or 0))
+    total = sum(k["size"] or 0 for k in kids)
+    shown = kids[:limit]
+    rest = total - sum(k["size"] or 0 for k in shown)
+    res = {"path": path, "short": home_short(path), "children": shown, "total": total, "files": files,
+           "denied": denied, "rest": rest, "more": max(0, len(kids) - len(shown)),
+           "parent": os.path.dirname(path) if path not in ("/", HOME) else (HOME if path != HOME else ""),
+           "root": HOME}
+    TREE_CACHE[path] = (time.time(), res)
+    return res
+
+
+# ---- dung lượng có thể giải phóng
+def reclaimable():
+    try:
+        u = shutil.disk_usage(HOME)
+    except OSError:
+        return {"error": "Không đọc được dung lượng ổ."}
+    snaps = []
+    r = run(["tmutil", "listlocalsnapshots", "/"], 20)
+    if r and r.returncode == 0:
+        snaps = [ln.strip() for ln in r.stdout.splitlines() if "com.apple.TimeMachine" in ln]
+    trash = du(TRASH) if os.path.isdir(TRASH) else 0
+    with LOCK:
+        items = list(STATE["items"])
+        scanned = STATE["scanned_at"]
+    by = {}
+    for i in items:
+        if i.get("size"):
+            by.setdefault(i["risk"], 0)
+            by[i["risk"]] += i["size"]
+    safe = by.get("safe", 0)
+    rows = [{"k": "trash", "title": "Thùng rác", "size": trash, "now": True,
+             "note": "Dọn Thùng rác là lấy lại ngay. Kiểm tra lại trước khi dọn vì không khôi phục được nữa."},
+            {"k": "safe", "title": "Các mục “An toàn” trong lần quét gần nhất", "size": safe, "now": True,
+             "note": "Bộ nhớ đệm, log, tệp cài đặt đã dùng xong… Máy tự tạo lại khi cần."},
+            {"k": "review", "title": "Các mục “Xem lại”", "size": by.get("review", 0), "now": False,
+             "note": "Cần bạn xem qua trước khi xóa."},
+            {"k": "snap", "title": f"Ảnh chụp Time Machine trên máy ({len(snaps)})", "size": None, "now": False,
+             "note": "macOS tự xóa khi ổ sắp đầy nên thường không cần đụng tới. Nó cũng là lý do Finder báo còn trống "
+                     "nhiều hơn con số thật."}]
+    return {"free": u.free, "total": u.total, "used": u.used, "trash": trash, "safe": safe,
+            "snaps": len(snaps), "rows": rows, "scanned": scanned,
+            "quick": trash + safe,
+            "note": "Finder và Spotless Mac có thể báo hai con số trống khác nhau: Finder cộng thêm phần “có thể giải phóng” "
+                    "(ảnh chụp Time Machine, bộ nhớ đệm iCloud) mà macOS sẽ tự dọn khi cần. Con số ở đây là chỗ trống thật."}
+
+# ---- việc chạy nền có tiến độ (chuyển ổ, nén: mất vài phút)
+JOB = {"running": False, "step": "", "kind": "", "target": "", "result": None, "at": None}
+
+
+def start_job(kind, fn, *a):
+    with LOCK:
+        if JOB["running"]:
+            return {"ok": False, "error": "Đang có một việc khác chạy; chờ nó xong đã."}
+        JOB.update(running=True, step="Đang chuẩn bị…", kind=kind, target=a[0] if a else "", result=None,
+                   at=time.time())
+
+    def step(m):
+        with LOCK:
+            JOB["step"] = m
+
+    def work():
+        try:
+            res = fn(*a, step=step)
+        except Exception as e:
+            res = {"ok": False, "error": str(e)}
+        with LOCK:
+            JOB.update(running=False, step="", result=res)
+        if res.get("ok"):
+            TREE_CACHE.clear()
+
+    threading.Thread(target=work, daemon=True).start()
+    return {"ok": True}
+
+
 # ------------------------------------------------------------------ web
 class Handler(BaseHTTPRequestHandler):
     server_version = "DonMac/" + VERSION
@@ -5467,12 +6022,12 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._json({"error": "forbidden"}, 403)
             self._json({"machine": machine_info(), "security": security_info(), "startup": startup_items()})
-        elif self.path in ("/api/power", "/api/checks", "/api/startup", "/api/watch", "/api/thermal", "/api/net",
+        elif self.path.split("?")[0] in ("/api/power", "/api/checks", "/api/startup", "/api/watch", "/api/thermal", "/api/net",
                            "/api/privacy", "/api/undo") or self.path.startswith("/api/trends"):
             if not self._authed():
                 return self._json({"error": "forbidden"}, 403)
-            if self.path == "/api/power":
-                return self._json(power_page())
+            if self.path.startswith("/api/power"):
+                return self._json(power_page(self._query().get("light") == "1"))
             if self.path == "/api/checks":
                 return self._json({"checks": opt_checks()})
             if self.path == "/api/startup":
@@ -5492,6 +6047,25 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 days = 7
             return self._json(trends(max(1, min(days, 60))))
+        elif self.path == "/api/reclaim":
+            if not self._authed():
+                return self._json({"error": "forbidden"}, 403)
+            self._json(reclaimable())
+        elif self.path == "/api/space":
+            if not self._authed():
+                return self._json({"error": "forbidden"}, 403)
+            with LOCK:
+                job = dict(JOB)
+            self._json({"volumes": external_volumes(), "moved": moved_list(), "archives": archive_list(), "job": job})
+        elif self.path == "/api/job":
+            if not self._authed():
+                return self._json({"error": "forbidden"}, 403)
+            with LOCK:
+                self._json(dict(JOB))
+        elif self.path.startswith("/api/tree"):
+            if not self._authed():
+                return self._json({"error": "forbidden"}, 403)
+            self._json(tree_children(expand(self._query().get("path") or HOME)))
         elif self.path == "/api/activity":
             if not self._authed():
                 return self._json({"error": "forbidden"}, 403)
@@ -5620,6 +6194,25 @@ class Handler(BaseHTTPRequestHandler):
             if u.startswith("x-apple.systempreferences:"):
                 run(["open", u], 10)
             self._json({"ok": True})
+        elif path == "/api/reveal_path":
+            p = expand(str(body.get("path", "")))
+            if p.startswith(HOME) and os.path.lexists(p):
+                run(["open", "-R", p], 10)
+            self._json({"ok": True})
+        elif path == "/api/dedupe_clone":
+            self._json(dedupe_clone(list(body.get("gids", []))))
+        elif path == "/api/compress_est":
+            p = expand(str(body.get("path", "")))
+            ok, why = movable(p)
+            self._json(dict(compress_estimate(p), path=p) if ok else {"error": why})
+        elif path == "/api/move_out":
+            self._json(start_job("move", move_out, str(body.get("path", "")), str(body.get("dest", ""))))
+        elif path == "/api/compress":
+            self._json(start_job("compress", compress_dir, str(body.get("path", "")), str(body.get("dest", "")) or None))
+        elif path == "/api/move_back":
+            self._json(move_back(str(body.get("src", ""))))
+        elif path == "/api/extract":
+            self._json(extract_archive(str(body.get("src", ""))))
         elif path == "/api/open_automation":
             run(["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"], 10)
             self._json({"ok": True})
@@ -5775,6 +6368,11 @@ button.badge:hover{filter:brightness(.95)}
 .chart .gr{stroke:var(--line);stroke-width:1}.wbars{display:flex;gap:6px;align-items:flex-end;height:120px;margin-top:8px}
 .wbars div{flex:1;background:var(--accent);border-radius:4px 4px 0 0;min-height:2px;position:relative}
 .wbars span{position:absolute;bottom:-18px;left:50%;transform:translateX(-50%);font-size:10.5px;color:var(--muted);white-space:nowrap}
+.spmap{width:100%;height:auto;display:block;margin:8px 0;border-radius:8px;background:var(--alt)}
+.spcell.dir{cursor:pointer}.spcell:hover rect{fill-opacity:1}.spcell text{pointer-events:none;font-family:inherit}
+.spcrumb{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;margin:4px 0}
+.spdot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
+.wopt input[type=text],.wopt select{font:inherit;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);min-width:120px}
 .atools{align-items:center}.atools input[type=search]{font:inherit;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);min-width:220px}
 .amem{display:flex;height:12px;border-radius:6px;overflow:hidden;background:var(--line);margin:8px 0 6px}
 .amem>div{height:100%}.c-app{background:#0a84ff}.c-wired{background:#ff9f0a}.c-comp{background:#bf5af2}
@@ -5836,7 +6434,7 @@ padding:12px 18px;border-radius:12px;max-width:min(640px,92vw);box-shadow:0 8px 
 .subseg{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}
 .subseg button{background:var(--card);border-radius:18px;padding:5px 14px;font-weight:500}
 .subseg button.on{background:var(--accent);color:#fff}
-#v-tools,#v-machine,#v-activity,#v-optim{overflow:auto;padding-bottom:24px}
+#v-tools,#v-machine,#v-activity,#v-optim,#v-space{overflow:auto;padding-bottom:24px}
 .tinfo{margin-bottom:12px}.tinfo h2{margin:0 0 3px;font-size:17px}.tinfo p{margin:0;color:var(--muted)}
 .tbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 12px;background:var(--card);border-radius:12px;padding:10px 12px}
 .tbar .sum{font-weight:600;margin:0 6px}.tbar .grow{margin-left:auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -5873,6 +6471,7 @@ padding:12px 18px;border-radius:12px;max-width:min(640px,92vw);box-shadow:0 8px 
     <button data-tab="downloads">Bản tải về</button>
     <button data-tab="browse">Trình duyệt tệp</button>
     <button data-tab="tools">Công cụ</button>
+    <button data-tab="space">Dung lượng</button>
     <button data-tab="activity">Hoạt động</button>
     <button data-tab="optim">Pin &amp; tối ưu</button>
     <button data-tab="machine">Máy &amp; cài đặt</button>
@@ -5906,10 +6505,19 @@ padding:12px 18px;border-radius:12px;max-width:min(640px,92vw);box-shadow:0 8px 
       <div class="subseg" style="margin:0"><button data-asort="mem">Theo RAM</button><button data-asort="cpu">Theo CPU</button></div>
       <input id="aq" type="search" placeholder="Tìm app hoặc tiến trình…">
       <label class="mut"><input type="checkbox" id="asys"> Ẩn tiến trình hệ thống</label>
+      <label class="mut" title="Đo thưa hơn và bỏ phép đo tốn CPU nhất, để chính Spotless Mac nhẹ đi"><input type="checkbox" id="alight"> Chế độ tiết kiệm</label>
       <span class="mut" id="astamp"></span>
       <button id="apause" style="margin-left:auto">⏸ Tạm dừng</button>
     </div>
     <div id="a-sum"></div><div id="a-sug"></div><div id="a-list"></div>
+  </div>
+  <div class="view" id="v-space">
+    <div class="subseg">
+      <button data-spsub="map">🗺 Bản đồ dung lượng</button>
+      <button data-spsub="move">📦 Chuyển &amp; nén</button>
+      <button data-spsub="reclaim">♻️ Có thể giải phóng</button>
+    </div>
+    <div id="sp-body"></div>
   </div>
   <div class="view" id="v-optim">
     <div class="subseg" id="osub">
@@ -6073,7 +6681,15 @@ function sorted(list){
   const val=e=>k==="name"?e.name.toLowerCase():k==="kind"?(e.kind||"").toLowerCase():(e[k]??-1);
   return list.slice().sort((a,b)=>{const x=val(a),y=val(b);return (x<y?-1:x>y?1:0)*d||a.name.localeCompare(b.name)});
 }
-function baseList(){const t=cur();return tab==="big"?t.list.filter(e=>(e.size||0)>=thr):t.list}
+let usedf="all";try{usedf=localStorage.getItem("donmac.usedf")||"all"}catch(e){}
+const YEAR=365*86400;
+function usedOk(e){
+  if(usedf==="all")return true;
+  if(usedf==="never")return !!e.never;
+  const u=e.used||0,age=(Date.now()/1000)-u;
+  return e.never||(u>0&&age>=(usedf==="y2"?2*YEAR:YEAR));
+}
+function baseList(){const t=cur();return tab==="big"?t.list.filter(e=>(e.size||0)>=thr&&usedOk(e)):t.list}
 function visibleOrder(){
   const t=cur(); if(tab!=="downloads")return sorted(baseList()).slice(0,MAX_ROWS);
   const out=[];for(const [g] of GROUPS)out.push(...sorted(t.list.filter(e=>e.group===g)));return out.slice(0,MAX_ROWS);
@@ -6108,8 +6724,9 @@ function renderCrumbs(){
     const t=cur(), L=baseList(), tot=L.reduce((a,b)=>a+(b.size||0),0);
     c.style.display="flex";
     const thrSel=tab==="big"?`<select id="thr" title="Ngưỡng dung lượng">${[[10e6,"≥ 10 MB"],[50e6,"≥ 50 MB"],[100e6,"≥ 100 MB"],[500e6,"≥ 500 MB"],[1e9,"≥ 1 GB"]].map(([v,l])=>`<option value="${v}" ${v==thr?"selected":""}>${l}</option>`).join("")}</select>`:"";
+    const usedSel=tab==="big"?`<select id="usedf" title="Lọc theo lần mở gần nhất">${[["all","Mọi lần mở"],["y1","Hơn 1 năm không mở"],["y2","Hơn 2 năm không mở"],["never","Chưa mở bao giờ"]].map(([v,l])=>`<option value="${v}" ${v===usedf?"selected":""}>${l}</option>`).join("")}</select>`:"";
     const lnote=tab==="big"&&!libScanned?`<span class="lnote" title="Bật Toàn quyền truy cập ổ đĩa để quét cả ~/Library (dữ liệu app, Containers)">⚠️ Chưa quét ~/Library (chưa có quyền)</span>`:"";
-    c.innerHTML=`<b>${tab==="big"?"Tệp lớn":"Bản tải về"}</b>${thrSel}${lnote}<span class="legend"><span><i class="dot d-safe"></i>An toàn</span><span><i class="dot d-review"></i>Xem lại</span><span><i class="dot d-careful"></i>Cẩn thận</span></span><span class="stat">${t.loaded?`${L.length} mục · ${human(tot)}`:""}</span>`;
+    c.innerHTML=`<b>${tab==="big"?"Tệp lớn":"Bản tải về"}</b>${thrSel}${usedSel}${lnote}<span class="legend"><span><i class="dot d-safe"></i>An toàn</span><span><i class="dot d-review"></i>Xem lại</span><span><i class="dot d-careful"></i>Cẩn thận</span></span><span class="stat">${t.loaded?`${L.length} mục · ${human(tot)}`:""}</span>`;
   }
 }
 function renderTable(){
@@ -6126,7 +6743,7 @@ function renderTable(){
   const row=e=>`<div class="tr ${t.sel.has(e.id)?"sel":""} ${e.deletable?"":"lock"}" data-rid="${e.id}" title="${esc(home(e.path))}">
     <div><input type="checkbox" data-ck="${e.id}" ${t.sel.has(e.id)?"checked":""} ${e.deletable?"":"disabled title='Mục được bảo vệ'"}></div>
     <div class="nm"><i class="dot d-${e.risk||"review"}" title="${(RISK[e.risk]||RISK.review)[0]}"></i><span class="ic">${icon(e)}</span><span>${esc(e.name)}</span>${e.is_dir&&tab==="browse"?'<span class="go">›</span>':""}</div>
-    <div class="c-kind mut">${esc(e.kind||"")}</div><div class="c-used mut">${macDate(e.used)}</div>
+    <div class="c-kind mut">${esc(e.kind||"")}</div><div class="c-used mut">${e.never?'<span title="Spotlight chưa từng ghi nhận lần mở nào">chưa mở bao giờ</span>':macDate(e.used)}</div>
     <div class="r">${e.size==null?(e.is_dir?'<span class="mut">…</span>':"—"):human(e.size)}</div></div>`;
   let html="";
   if(tab==="downloads"){
@@ -6179,7 +6796,7 @@ function renderPreview(){
     default:box=`<img src="${fileURL(e,"thumb")}" alt="" onerror="pvThumbFail.call(this)">`;
   }
   pv.innerHTML=`<div class="pvbox" id="pvbox" ${e.preview==="dir"?'style="height:120px"':""}>${box}</div><div class="pvinfo"><h3>${esc(e.name)}</h3><div class="k">${esc(e.kind||"")} · ${e.size==null?"đang tính…":human(e.size)}</div>
-    <dl><dt>Vị trí</dt><dd>${esc(home(e.path))}</dd><dt>Sửa đổi</dt><dd>${macDate(e.mtime)}</dd><dt>Truy cập</dt><dd>${macDate(e.used)}</dd>
+    <dl><dt>Vị trí</dt><dd>${esc(home(e.path))}</dd><dt>Sửa đổi</dt><dd>${macDate(e.mtime)}</dd><dt>Truy cập</dt><dd>${e.never?"Chưa mở bao giờ (Spotlight không có ghi nhận)":macDate(e.used)}</dd>
     ${e.deletable?"":`<dt>Ghi chú</dt><dd>🔒 ${e.kept?"Bạn đã đánh dấu Luôn giữ":"Mục được bảo vệ, không xóa được"}</dd>`}</dl>
     ${e.advice?`<div class="pvsec"><h4>Có nên xóa? <span class="badge ${(RISK[e.risk]||RISK.review)[1]}">${(RISK[e.risk]||RISK.review)[0]}</span></h4>${adviceHTML(e.advice,e.risk)}</div>`:""}
     <div class="pvbtns">${e.is_dir?(tab==="browse"?`<button data-open="${e.id}">Mở thư mục</button>`:""):`<button data-ql="${e.id}">Quick Look ␣</button>`}<button data-reveal2="${e.id}">Hiển thị trong Finder</button></div></div>`;
@@ -6188,7 +6805,7 @@ function renderPreview(){
 function pvThumbFail(){const b=this.parentNode;if(!b)return;const e=selEntries()[0];
   b.style.height="120px";b.innerHTML=`<div class="big" style="font-size:48px">${e?icon(e):"📄"}</div><div class="note">Không có bản xem trước</div>`}
 function renderFoot(){
-  if(tab==="tools"||tab==="machine"||tab==="activity"||tab==="optim")return;
+  if(tab==="tools"||tab==="machine"||tab==="activity"||tab==="optim"||tab==="space")return;
   const tableTab=tab!=="suggest";
   $("reveal").style.display=$("tglPv").style.display=tableTab?"":"none";
   if(!tableTab){
@@ -6218,17 +6835,18 @@ function moveSel(d){
 }
 function setTab(name){
   tab=name; for(const b of document.querySelectorAll("#tabs button"))b.classList.toggle("on",b.dataset.tab===name);
-  const isTool=name==="tools",isMach=name==="machine",isAct=name==="activity",isOpt=name==="optim";
-  $("v-suggest").classList.toggle("on",name==="suggest"); $("v-table").classList.toggle("on",!isTool&&!isMach&&!isAct&&!isOpt&&name!=="suggest");
+  const isTool=name==="tools",isMach=name==="machine",isAct=name==="activity",isOpt=name==="optim",isSp=name==="space";
+  $("v-suggest").classList.toggle("on",name==="suggest"); $("v-table").classList.toggle("on",!isTool&&!isMach&&!isAct&&!isOpt&&!isSp&&name!=="suggest");
   $("v-tools").classList.toggle("on",isTool); $("v-machine").classList.toggle("on",isMach); $("v-activity").classList.toggle("on",isAct);
-  $("v-optim").classList.toggle("on",isOpt);
-  document.querySelector(".foot").style.display=(isTool||isMach||isAct||isOpt)?"none":"";
+  $("v-optim").classList.toggle("on",isOpt); $("v-space").classList.toggle("on",isSp);
+  document.querySelector(".foot").style.display=(isTool||isMach||isAct||isOpt||isSp)?"none":"";
   try{localStorage.setItem("donmac.tab",name)}catch(e){}
   pvFor=null;
   if(isTool){setTool(tool);return}
   if(isMach){loadMachine();return}
   if(isAct){loadActivity();return}
   if(isOpt){setOsub(OP.sub);return}
+  if(isSp){setSpsub(SP.sub);return}
   if(name==="suggest"){renderSuggest();renderFoot();return}
   renderTable(); if(!T[name].loaded||name==="browse")loadTab(name);
   $("tbody").focus();
@@ -6279,6 +6897,15 @@ const TINFO={
   ai:["Dấu vết của Claude, Codex, ChatGPT","Các công cụ AI để lại rất nhiều file thừa: phiên bản cũ sau mỗi lần tự cập nhật, transcript và nhật ký của từng phiên, ảnh/file đính kèm, máy ảo Cowork, cache của app. Mỗi mục có nhãn rủi ro và giải thích. Transcript/log cũ bị xóa vĩnh viễn (chỉ file cũ hơn số ngày ghi trên mục)."],
   dev2:["Dọn sâu cho công cụ lập trình","Đi sâu vào Gradle, Android SDK, máy ảo Android, Docker/OrbStack, Node.js và Python: tách từng phần bên trong để biết chính xác GB nằm ở đâu, bản nào cũ có thể bỏ. Mỗi mục đều nói rõ xóa rồi mất gì và cài lại bằng lệnh nào."],
   similar:["Ảnh giống nhau","Tìm ảnh trông giống nhau (cùng ảnh nhưng khác kích cỡ, chỉnh nhẹ…). Chỉ để bạn xem và tự chọn, không tích sẵn gì cả."]};
+const CL={busy:false,res:null};
+async function cloneDupes(gids){
+  if(CL.busy)return;
+  if(!confirm(`Gộp ${gids.length} nhóm bằng clone của APFS?\n\nKhông tệp nào bị xóa: mọi đường dẫn vẫn mở được như cũ, chỉ là các bản giống hệt nhau dùng chung dữ liệu trên ổ. Việc này không hoàn tác được nhưng cũng không mất gì.`))return;
+  CL.busy=true;CL.res=null;renderTool();
+  try{CL.res=await api("/api/dedupe_clone",{gids})}catch(e){CL.res={ok:false,error:"Không gộp được."}}
+  CL.busy=false;renderTool();refresh();
+  if(CL.res.ok)toast(`✅ Đã gộp ${CL.res.done} tệp · lấy lại ${human(CL.res.freed)}`);
+}
 const TL={};for(const k of ["apps","dupes","orphans","similar","ai","dev2"])TL[k]={data:null,sel:new Set(),started:false,running:false,step:"",error:null,at:null,open:new Set()};
 let tool="apps", tmode="trash";
 const flat=n=>{const d=TL[n].data;if(!d)return[];return d.rows?d.rows:(d.groups||[]).flatMap(g=>g.files)};
@@ -6349,9 +6976,14 @@ function groupsHTML(n,d){
   if(!d.groups.length)return `<div class="empty">${n==="dupes"?"Không thấy file trùng lặp nào 🎉":"Không thấy ảnh nào giống nhau."}</div>`;
   const pick=n==="dupes"?`<button data-tpick="dupes">Chọn lại tự động</button>`:`<button data-tpick="similarAll">Chọn tất cả ảnh</button><button data-tpick="similarRest">Chọn tất cả trừ ảnh lớn nhất mỗi nhóm</button>`;
   let h=`<p class="mut" style="margin:0 0 10px">${n==="dupes"?`${d.groups.length} nhóm · có thể thu hồi ${human(d.wasted)} (đã xét ${d.scanned} file)`:`${d.groups.length} nhóm ảnh giống nhau (đã xét ${d.checked} ảnh)`}</p>`+toolBar(n,pick);
+  if(n==="dupes")h+=`<div class="verd" style="margin:0 0 12px"><b>⧉ Không muốn xóa bản nào?</b> Ổ định dạng APFS cho phép nhiều tệp dùng chung một khối dữ liệu.
+    Gộp bằng clone sẽ <b>giữ nguyên mọi đường dẫn</b>, mở file nào cũng được, mà vẫn lấy lại khoảng <b>${human(d.wasted)}</b>. Không có gì bị xóa.
+    <button class="small" style="margin-left:0" id="cloneAll" ${CL.busy?"disabled":""}>${CL.busy?"Đang gộp…":"Gộp tất cả "+d.groups.length+" nhóm"}</button>
+    ${CL.res?`<div class="aflag ${CL.res.ok?"warn":"bad"}" style="margin-top:8px">${CL.res.ok?`✅ Đã gộp ${CL.res.done} tệp, lấy lại khoảng ${human(CL.res.freed)}${CL.res.real&&CL.res.real>0?` (đo được ${human(CL.res.real)} trống thêm)`:""}.`:"⚠️ "+esc(CL.res.error||"")}
+      ${CL.res.skipped&&CL.res.skipped.length?`<div class="mut">Bỏ qua ${CL.res.skipped.length}: ${esc(CL.res.skipped.slice(0,3).join("; "))}</div>`:""}</div>`:""}</div>`;
   for(const g of d.groups){
     if(n==="dupes"){
-      h+=`<section><div class="sh" style="cursor:default"><input type="checkbox" data-tgid="${g.gid}" ${g.files.filter(f=>f.id!==g.keep&&f.deletable).every(f=>t.sel.has(f.id))?"checked":""} title="Chọn các bản thừa trong nhóm (giữ lại bản đề xuất)"><h2>${g.files.length} bản giống nhau</h2><span class="desc">mỗi bản ${human(g.size)} · tick các bản muốn bỏ, luôn giữ lại ít nhất 1 bản</span><div class="total">${human(g.wasted)}</div></div><div class="rows">`;
+      h+=`<section><div class="sh" style="cursor:default"><input type="checkbox" data-tgid="${g.gid}" ${g.files.filter(f=>f.id!==g.keep&&f.deletable).every(f=>t.sel.has(f.id))?"checked":""} title="Chọn các bản thừa trong nhóm (giữ lại bản đề xuất)"><h2>${g.files.length} bản giống nhau</h2><span class="desc">mỗi bản ${human(g.size)} · tick các bản muốn bỏ, luôn giữ lại ít nhất 1 bản · <button class="link" data-tclone="${g.gid}">⧉ Gộp nhóm này</button></span><div class="total">${human(g.wasted)}</div></div><div class="rows">`;
       for(const f of g.files){
         const th=f.preview==="image"?`<img class="th" loading="lazy" src="${fileURL(f)}" onerror="this.style.display='none'">`:"";
         h+=`<label class="row"><input type="checkbox" data-tid="${f.id}" ${t.sel.has(f.id)?"checked":""} ${f.deletable?"":"disabled"}>
@@ -6388,6 +7020,14 @@ async function toolDelete(n){
 }
 
 /* ================= 004: Hoạt động ================= */
+let LIGHT=false;try{LIGHT=localStorage.getItem("donmac.light")==="1"}catch(e){}
+let AWAY=false;
+const idle=()=>AWAY||document.hidden;
+const every=ms=>LIGHT?Math.round(ms*2.5):ms;
+for(const ev of ["visibilitychange","blur","focus"])window.addEventListener(ev,()=>{
+  const was=AWAY;AWAY=document.hidden||!document.hasFocus();
+  if(was&&!AWAY){if(tab==="activity")pollActivity();if(tab==="optim"&&OP.sub)setOsub(OP.sub)}
+});
 const AC={data:null,sort:"mem",open:new Set(),tabs:{},timer:null,paused:false,hideSys:false,q:"",more:false,downAt:0,busy:false,memOpen:"app"};
 const VB={close:"b-careful",maybe:"b-review",using:"b-info",keep:"b-mute",sys:"b-mute",fix:"b-careful",self:"b-mute"};
 const vbadge=v=>v?`<span class="badge ${VB[v.v]||"b-mute"}">${esc(v.label)}</span>`:"";
@@ -6403,11 +7043,11 @@ const PRESS={normal:["Bình thường","d-safe","RAM đủ dùng. “Đã dùng�
   warn:["Cao","d-review","RAM sắp không đủ: macOS đang nén bộ nhớ và đẩy ra ổ đĩa (swap). Đóng bớt app/tab nặng để máy mượt lại."],
   critical:["Quá tải","d-careful","RAM không đủ: máy sẽ giật, lag. Đóng ngay các app/tab nặng nhất bên dưới."]};
 function loadActivity(){
-  $("asys").checked=AC.hideSys;
+  $("asys").checked=AC.hideSys;$("alight").checked=LIGHT;
   if(!AC.data)$("a-sum").innerHTML=`<div class="card"><span class="spin"></span>Đang đọc hoạt động của máy…</div>`;
   if(AC.timer)clearInterval(AC.timer);
   pollActivity();
-  AC.timer=setInterval(()=>{if(tab!=="activity"||dead){clearInterval(AC.timer);AC.timer=null;return}if(!AC.paused)pollActivity()},3000);
+  AC.timer=setInterval(()=>{if(tab!=="activity"||dead){clearInterval(AC.timer);AC.timer=null;return}if(!AC.paused&&!idle())pollActivity()},every(3500));
 }
 async function pollActivity(){
   if(AC.busy)return;AC.busy=true;
@@ -6427,7 +7067,7 @@ function renderActivity(){
   if(AC.pendingTabs){const k=AC.pendingTabs;AC.pendingTabs=null;if(r.groups.some(g=>g.key===k)){loadTabs(k,false);return}}
   for(const b of document.querySelectorAll("[data-asort]"))b.classList.toggle("on",b.dataset.asort===AC.sort);
   $("apause").textContent=AC.paused?"▶ Tiếp tục":"⏸ Tạm dừng";
-  $("astamp").textContent=AC.paused?"Đã tạm dừng":"Cập nhật mỗi 3 giây";
+  $("astamp").textContent=AC.paused?"Đã tạm dừng":(LIGHT?"Tiết kiệm: cập nhật ~9 giây":"Cập nhật mỗi 3,5 giây")+" · dừng khi bạn chuyển sang app khác";
   const m=r.mem;
   if(m){const P=PRESS[m.pressure]||PRESS.normal,w=x=>(x/m.total*100).toFixed(1)+"%";
     $("a-sum").innerHTML=`<div class="card"><h2 class="apress"><span class="dot ${P[1]}"></span>Áp lực bộ nhớ: ${P[0]}</h2>
@@ -6533,7 +7173,10 @@ async function loadTabs(key,measure){
 }
 document.addEventListener("pointerdown",()=>{AC.downAt=Date.now()},true);
 document.addEventListener("input",e=>{if(e.target.id==="aq"){AC.q=e.target.value;renderActivity()}});
-document.addEventListener("change",e=>{if(e.target.id==="asys"){AC.hideSys=e.target.checked;try{localStorage.setItem("donmac.asys",AC.hideSys?"1":"0")}catch(_){}renderActivity()}});
+document.addEventListener("change",e=>{
+  if(e.target.id==="alight"){LIGHT=e.target.checked;try{localStorage.setItem("donmac.light",LIGHT?"1":"0")}catch(_){}
+    OP.power=null;toast(LIGHT?"Đã bật chế độ tiết kiệm":"Đã tắt chế độ tiết kiệm");if(tab==="activity")loadActivity();return}
+  if(e.target.id==="asys"){AC.hideSys=e.target.checked;try{localStorage.setItem("donmac.asys",AC.hideSys?"1":"0")}catch(_){}renderActivity()}});
 document.addEventListener("click",async e=>{
   if(tab!=="activity")return;
   const so=e.target.closest("[data-asort]");if(so){AC.sort=so.dataset.asort;try{localStorage.setItem("donmac.asort",AC.sort)}catch(_){}renderActivity();return}
@@ -6581,15 +7224,15 @@ function setOsub(n){
   OP.sub=n;try{localStorage.setItem("donmac.osub",n)}catch(e){}
   for(const b of document.querySelectorAll("[data-osub]"))b.classList.toggle("on",b.dataset.osub===n);
   if(OP.timer){clearInterval(OP.timer);OP.timer=null}
-  const load={power:()=>api("/api/power").then(r=>{OP.power=r}),checks:()=>api("/api/checks").then(r=>{OP.checks=r}),
+  const load={power:()=>api("/api/power"+(LIGHT?"?light=1":"")).then(r=>{OP.power=r}),checks:()=>api("/api/checks").then(r=>{OP.checks=r}),
     startup:()=>api("/api/startup").then(r=>{OP.startup=r}),watch:()=>api("/api/watch").then(r=>{OP.watch=r}),
     thermal:()=>api("/api/thermal").then(r=>{OP.thermal=r}),net:()=>api("/api/net").then(r=>{OP.net=r}),
     priv:()=>api("/api/privacy").then(r=>{OP.priv=r}),undo:()=>api("/api/undo").then(r=>{OP.undo=r}),
     trends:()=>api("/api/trends?days="+OP.days).then(r=>{OP.trends=r})}[n];
   renderOsub();
   load().then(renderOsub).catch(()=>{});
-  if(n==="power"||n==="thermal"||n==="net")OP.timer=setInterval(()=>{if(tab!=="optim"||OP.sub!=="power"||dead){clearInterval(OP.timer);OP.timer=null;return}
-    if(Date.now()-AC.downAt<800)return;load().then(()=>{if(OP.sub===n)renderOsub()}).catch(()=>{})},6000);
+  if(n==="power"||n==="thermal"||n==="net")OP.timer=setInterval(()=>{if(tab!=="optim"||OP.sub!==n||dead){clearInterval(OP.timer);OP.timer=null;return}
+    if(Date.now()-AC.downAt<800||idle())return;load().then(()=>{if(OP.sub===n)renderOsub()}).catch(()=>{})},every(8000));
 }
 function renderOsub(){
   const f={power:renderPower,checks:renderChecks,startup:renderStartup,watch:renderWatch,trends:renderTrends,
@@ -6620,6 +7263,8 @@ function renderPower(){
       <td><div class="bar" style="margin:0"><div style="width:${(a.energy/mx*100).toFixed(0)}%;${a.stuck?"background:var(--careful)":""}"></div></div></td>
       <td class="num">${num(a.cpu)}%</td><td class="num">${human(a.mem)}</td><td class="vt" style="max-width:340px">${a.stuck?"Có tiến trình bị kẹt: buộc dừng ở tab Hoạt động. ":""}${esc(a.system?"Thành phần macOS, không cần đóng.":a.tip)}</td>
       <td class="r"><button class="link" data-goact="${esc(a.key)}">Chi tiết</button></td></tr>`).join("")}</table>`
+    :p.light?`<p class="mut">Chế độ tiết kiệm đang bật nên Spotless Mac không chạy phép đo năng lượng (mỗi lần đo tốn khoảng 1 giây CPU).
+      <button class="link" id="measEnergy">Đo một lần ngay</button></p>`
     :`<p class="mut">Không đọc được (chỉ có trên macOS) hoặc máy đang rất rảnh.</p>`}</div>`;
   if(b){
     const hp=b.health;
@@ -6740,6 +7385,7 @@ document.addEventListener("click",async e=>{
   const os=e.target.closest("[data-osub]");if(os){setOsub(os.dataset.osub);return}
   const ga=e.target.closest("[data-goact]");if(ga){AC.open.add(ga.dataset.goact);setTab("activity");return}
   const ou=e.target.closest("[data-ourl]");if(ou){api("/api/open_url",{url:ou.dataset.ourl});return}
+  if(e.target.closest("#measEnergy")){OP.power=await api("/api/power");renderOsub();return}
   const tk=e.target.closest("[data-tkill]");
   if(tk){if(!confirm(`Buộc dừng “${tk.dataset.tname}” (PID ${tk.dataset.tkill})?\n\nTiến trình này đang bị kẹt và đốt CPU. App chủ vẫn chạy bình thường.`))return;
     const r=await api("/api/proc_kill",{pid:+tk.dataset.tkill,name:tk.dataset.tname});
@@ -6778,6 +7424,8 @@ document.addEventListener("click",async e=>{
     renderOsub();return}
 });
 document.addEventListener("input",e=>{if(e.target.matches("[data-wn]"))e.stopPropagation()});
+document.addEventListener("input",e=>{if(e.target.id==="spsrc")SP.pick=e.target.value});
+document.addEventListener("change",e=>{if(e.target.id==="spdest")SP.dest=e.target.value});
 
 /* ---- 006: nhiệt độ, mạng, quyền riêng tư, hoàn tác */
 function renderThermal(){
@@ -6858,6 +7506,163 @@ function renderUndo(){
     :`<span class="mut">Chưa có lần dọn nào ghi lại được đường dẫn (tính năng này có từ bản 6.1).</span>`}</div>`;
 }
 
+/* ================= 007: Dung lượng ================= */
+const SP={sub:"map",tree:null,path:null,hist:[],space:null,reclaim:null,busy:false,est:{},timer:null};
+try{SP.sub=localStorage.getItem("donmac.spsub")||"map"}catch(e){}
+function setSpsub(n){
+  SP.sub=n;try{localStorage.setItem("donmac.spsub",n)}catch(e){}
+  for(const b of document.querySelectorAll("[data-spsub]"))b.classList.toggle("on",b.dataset.spsub===n);
+  if(SP.timer){clearInterval(SP.timer);SP.timer=null}
+  renderSpace();
+  if(n==="map")loadTree(SP.path||null);
+  else if(n==="move")api("/api/space").then(r=>{SP.space=r;renderSpace();if(r.job&&r.job.running)watchJob()});
+  else api("/api/reclaim").then(r=>{SP.reclaim=r;renderSpace()});
+}
+function renderSpace(){$("sp-body").innerHTML={map:mapHTML,move:moveHTML,reclaim:reclaimHTML}[SP.sub]();}
+/* --- bản đồ dung lượng --- */
+async function loadTree(path){
+  SP.tree=null;renderSpace();
+  const q=path?"?path="+encodeURIComponent(path):"";
+  try{SP.tree=await api("/api/tree"+q)}catch(e){SP.tree={error:"Không đọc được thư mục."}}
+  if(SP.tree&&SP.tree.path)SP.path=SP.tree.path;
+  renderSpace();
+}
+function squarify(items,x,y,w,h,out){
+  if(!items.length)return out;
+  if(items.length===1){out.push({...items[0],x,y,w,h});return out}
+  const tot=items.reduce((a,i)=>a+i.v,0);
+  let i=0,acc=0;const half=tot/2;
+  while(i<items.length-1&&acc+items[i].v<half){acc+=items[i].v;i++}
+  const a=items.slice(0,i||1),b=items.slice(i||1);
+  const av=a.reduce((s,i2)=>s+i2.v,0)/tot;
+  if(w>=h){squarify(a,x,y,w*av,h,out);squarify(b,x+w*av,y,w*(1-av),h,out)}
+  else{squarify(a,x,y,w,h*av,out);squarify(b,x,y+h*av,w,h*(1-av),out)}
+  return out;
+}
+const SPC=["#0a84ff","#30d158","#ff9f0a","#bf5af2","#ff375f","#64d2ff","#ffd60a","#5e5ce6","#ff6482","#40c8e0"];
+function mapHTML(){
+  const t=SP.tree;
+  if(!t)return spinCard("Đang đo dung lượng từng thư mục…");
+  if(t.error)return `<div class="card"><h2>Bản đồ dung lượng</h2><p class="k">${esc(t.error)}</p></div>`;
+  const kids=(t.children||[]).filter(k=>(k.size||0)>0);
+  const crumbs=[];let p=t.path;
+  while(p&&p.length>=t.root.length){crumbs.unshift({name:p===t.root?"Thư mục nhà":p.split("/").pop(),path:p});if(p===t.root)break;p=p.slice(0,p.lastIndexOf("/"))||"/"}
+  let h=`<div class="card"><h2>Bản đồ dung lượng</h2>
+    <p class="k">Mỗi ô là một mục; ô càng to càng chiếm nhiều chỗ. Bấm vào thư mục để đi sâu vào trong. Tổng <b>${human(t.total)}</b>${t.denied?` · ${t.denied} mục không có quyền đọc`:""}.</p>
+    <div class="spcrumb">${crumbs.map((c,i)=>`<button class="link" data-sppath="${esc(c.path)}">${esc(c.name)}</button>${i<crumbs.length-1?"<span>›</span>":""}`).join("")}
+      ${t.parent?`<button class="link" style="margin-left:auto" data-sppath="${esc(t.parent)}">↑ Lên một cấp</button>`:""}</div>`;
+  if(!kids.length)return h+`<p class="mut">Thư mục này trống hoặc không đọc được.</p></div>`;
+  const items=kids.map((k,i)=>({...k,v:k.size,c:SPC[i%SPC.length]}));
+  const boxes=squarify(items,0,0,1000,520,[]);
+  h+=`<svg class="spmap" viewBox="0 0 1000 520">${boxes.map(b=>{
+    const big=b.w>70&&b.h>26,med=b.w>44&&b.h>16;
+    return `<g class="spcell${b.dir?" dir":""}" ${b.dir?`data-sppath="${esc(b.path)}"`:""} data-spsel="${esc(b.path)}">
+      <rect x="${b.x+1}" y="${b.y+1}" width="${Math.max(0,b.w-2)}" height="${Math.max(0,b.h-2)}" rx="4" fill="${b.c}" fill-opacity="${b.dir?0.82:0.5}"></rect>
+      ${med?`<text x="${b.x+8}" y="${b.y+17}" fill="#fff" font-size="11">${esc(b.name.length>24?b.name.slice(0,23)+"…":b.name)}</text>`:""}
+      ${big?`<text x="${b.x+8}" y="${b.y+31}" fill="#fff" font-size="10.5" opacity=".85">${human(b.size)}</text>`:""}
+      <title>${esc(b.name)} — ${human(b.size)}${b.dir?" (bấm để mở)":""}</title></g>`}).join("")}</svg>
+    ${t.more?`<p class="mut">Còn ${t.more} mục nhỏ hơn (${human(t.rest)}) không vẽ ra.</p>`:""}</div>
+  <div class="card"><h2>Danh sách</h2><table class="mini"><tr><th>Mục</th><th class="r">Dung lượng</th><th style="width:20%"></th><th class="r">Sửa lần cuối</th><th></th></tr>
+    ${kids.slice(0,30).map((k,i)=>`<tr><td><span class="spdot" style="background:${SPC[i%SPC.length]}"></span>${k.dir?"📁":"📄"} <b>${esc(k.name)}</b></td>
+      <td class="num">${human(k.size)}</td><td><div class="bar" style="margin:0"><div style="width:${(k.size/Math.max(1,kids[0].size)*100).toFixed(0)}%"></div></div></td>
+      <td class="num mut">${esc(date(k.mtime))}</td>
+      <td class="r" style="white-space:nowrap">${k.dir?`<button class="link" data-sppath="${esc(k.path)}">Mở</button>`:""}<button class="link" data-spreveal="${esc(k.path)}">Finder</button>${k.dir?`<button class="link" data-spmove="${esc(k.path)}">Chuyển/nén</button>`:""}</td></tr>`).join("")}</table></div>`;
+  return h;
+}
+/* --- chuyển & nén --- */
+function moveHTML(){
+  const s=SP.space;
+  if(!s)return spinCard("Đang tìm ổ cắm ngoài…");
+  const job=s.job&&s.job.running?s.job:null;
+  const vols=s.volumes||[];
+  let h=`<div class="card"><h2>Chuyển sang ổ khác hoặc nén lại</h2>
+    <p class="k">Hai cách lấy lại chỗ mà không xóa gì: <b>chuyển</b> thư mục nặng sang ổ cắm ngoài rồi để lại một liên kết ở chỗ cũ (mọi app vẫn mở được như thường khi có cắm ổ), hoặc <b>nén</b> thành một tệp .tar.gz. Cả hai đều kiểm tra lại bản mới trước khi đụng tới bản gốc, và bản gốc chỉ được chuyển vào Thùng rác chứ không xóa thẳng.</p>
+    ${vols.length?`<table class="mini"><tr><th>Ổ đang cắm</th><th class="r">Còn trống</th><th class="r">Dung lượng</th><th></th></tr>
+      ${vols.map(v=>`<tr><td><b>${esc(v.name)}</b> <span class="mut">${esc(v.fs||"")}</span></td><td class="num">${human(v.free)}</td><td class="num mut">${human(v.total)}</td>
+        <td class="r">${v.writable?`<span class="badge b-safe">ghi được</span>`:`<span class="badge b-review">chỉ đọc</span>`}</td></tr>`).join("")}</table>`
+    :`<div class="aflag warn">Chưa cắm ổ ngoài nào. Cắm ổ vào rồi bấm Làm mới. Vẫn nén được ngay trên ổ trong máy.</div>`}
+    <div class="wopt" style="grid-template-columns:auto 1fr auto auto;margin-top:10px">
+      <span>Thư mục</span><input id="spsrc" type="text" placeholder="~/Documents/du-an-cu" value="${esc(SP.pick||"")}">
+      <select id="spdest"><option value="">Nén tại chỗ / chọn ổ…</option>${vols.filter(v=>v.writable).map(v=>`<option value="${esc(v.path)}" ${SP.dest===v.path?"selected":""}>${esc(v.name)}</option>`).join("")}</select>
+      <span><button class="small" style="margin-left:0" id="spest">Ước tính</button></span></div>
+    ${SP.est&&SP.est.size?`<div class="verd"><b>${esc(SP.est.name||"")}</b>: ${SP.est.n} tệp, ${human(SP.est.size)}. Nén lại còn khoảng <b>${human(SP.est.est)}</b> — tiết kiệm <b style="color:var(--safe)">${human(SP.est.save)}</b>.</div>`:""}
+    ${SP.est&&SP.est.error?`<div class="aflag bad">${esc(SP.est.error)}</div>`:""}
+    <div class="btns"><button class="small" style="margin-left:0" id="spdo" ${job?"disabled":""}>Chuyển sang ổ đã chọn</button>
+      <button class="small" style="margin-left:0" id="spzip" ${job?"disabled":""}>Nén thành .tar.gz</button>
+      <button class="link" id="sprefresh">Làm mới</button></div>
+    ${job?`<div class="aflag warn"><span class="spin"></span> ${esc(job.step||"Đang làm…")} — ${esc(home(job.target||""))}</div>`:""}
+    ${SP.jobres?`<div class="aflag ${SP.jobres.ok?"warn":"bad"}">${SP.jobres.ok?"✅ "+esc(SP.jobres.note||"Xong."):"⚠️ "+esc(SP.jobres.error||"")}</div>`:""}</div>`;
+  if((s.moved||[]).length)h+=`<div class="card"><h2>Đã chuyển sang ổ ngoài (${s.moved.length})</h2>
+    <table class="mini"><tr><th>Thư mục</th><th>Đang nằm ở</th><th class="r">Dung lượng</th><th></th></tr>
+    ${s.moved.map(m=>`<tr><td><b>${esc(home(m.src))}</b><div class="mut">${esc(date(m.t))}</div></td><td class="mut">${esc(m.dest)}</td><td class="num">${human(m.size)}</td>
+      <td class="r"><button class="link" data-spback="${esc(m.src)}">Đưa về máy</button></td></tr>`).join("")}</table>
+    <p class="k">Khi rút ổ, liên kết ở chỗ cũ sẽ tạm không mở được — cắm lại là bình thường.</p></div>`;
+  if((s.archives||[]).length)h+=`<div class="card"><h2>Đã nén (${s.archives.length})</h2>
+    <table class="mini"><tr><th>Thư mục</th><th>Tệp nén</th><th class="r">Trước → sau</th><th></th></tr>
+    ${s.archives.map(a=>`<tr><td><b>${esc(home(a.src))}</b><div class="mut">${esc(date(a.t))}</div></td><td class="mut">${esc(home(a.archive))}</td>
+      <td class="num">${human(a.size)} → ${human(a.csize)}</td><td class="r"><button class="link" data-spex="${esc(a.src)}">Giải nén về chỗ cũ</button></td></tr>`).join("")}</table></div>`;
+  return h;
+}
+async function watchJob(){
+  if(SP.busy)return;SP.busy=true;
+  while(true){
+    await new Promise(r=>setTimeout(r,1200));
+    let j;try{j=await api("/api/job")}catch(e){break}
+    if(SP.space)SP.space.job=j;
+    if(!j.running){SP.jobres=j.result;SP.busy=false;
+      try{SP.space=await api("/api/space")}catch(e){}
+      if(tab==="space")renderSpace();refresh();return}
+    if(tab==="space"&&SP.sub==="move")renderSpace();
+  }
+  SP.busy=false;
+}
+/* --- có thể giải phóng --- */
+function reclaimHTML(){
+  const r=SP.reclaim;
+  if(!r)return spinCard("Đang tính…");
+  if(r.error)return `<div class="card"><h2>Có thể giải phóng</h2><p class="k">${esc(r.error)}</p></div>`;
+  return `<div class="card"><h2>Dung lượng có thể giải phóng</h2>
+    <div class="pflow" style="grid-template-columns:repeat(3,1fr)">
+      <div class="bx"><span class="mut">Trống thật bây giờ</span><b>${human(r.free)}</b><span class="mut">trên ${human(r.total)}</span></div>
+      <div class="bx"><span class="mut">Lấy lại được ngay</span><b style="color:var(--safe)">${human(r.quick)}</b><span class="mut">Thùng rác + mục An toàn</span></div>
+      <div class="bx"><span class="mut">Sau khi dọn</span><b>${human(r.free+r.quick)}</b><span class="mut">ước tính</span></div></div>
+    <table class="mini" style="margin-top:10px"><tr><th>Nguồn</th><th class="r">Dung lượng</th><th>Ghi chú</th></tr>
+    ${r.rows.map(x=>`<tr><td><b>${esc(x.title)}</b> ${x.now?`<span class="badge b-safe">lấy ngay được</span>`:""}</td>
+      <td class="num">${x.size==null?"—":human(x.size)}</td><td class="vt">${esc(x.note)}</td></tr>`).join("")}</table>
+    ${r.scanned?"":`<div class="aflag warn">Chưa quét lần nào nên chưa biết có bao nhiêu mục An toàn. Bấm Quét ở tab Đề xuất.</div>`}
+    <p class="k" style="margin-top:8px">${esc(r.note)}</p>
+    <div class="btns"><button class="small" style="margin-left:0" data-gotab="suggest">Mở tab Đề xuất để dọn</button></div></div>`;
+}
+document.addEventListener("click",async e=>{
+  const gt=e.target.closest("[data-gotab]");if(gt){setTab(gt.dataset.gotab);return}
+  if(tab!=="space")return;
+  const sb=e.target.closest("[data-spsub]");if(sb){setSpsub(sb.dataset.spsub);return}
+  const pp=e.target.closest("[data-sppath]");if(pp){loadTree(pp.dataset.sppath);return}
+  const rv=e.target.closest("[data-spreveal]");if(rv){api("/api/reveal_path",{path:rv.dataset.spreveal});return}
+  const mv=e.target.closest("[data-spmove]");if(mv){SP.pick=mv.dataset.spmove;SP.est=null;setSpsub("move");return}
+  const bk=e.target.closest("[data-spback]");
+  if(bk){if(!confirm("Đưa thư mục này về lại ổ trong máy?\n\nCần đủ chỗ trống; bản trên ổ ngoài sẽ bị xóa sau khi chép xong."))return;
+    const r=await api("/api/move_back",{src:bk.dataset.spback});toast(r.ok?"✅ "+esc(r.note):"⚠️ "+esc(r.error));SP.space=await api("/api/space");renderSpace();return}
+  const ex=e.target.closest("[data-spex]");
+  if(ex){if(!confirm("Giải nén về chỗ cũ?\n\nTệp nén sẽ bị xóa sau khi giải nén xong."))return;
+    const r=await api("/api/extract",{src:ex.dataset.spex});toast(r.ok?"✅ "+esc(r.note):"⚠️ "+esc(r.error));SP.space=await api("/api/space");renderSpace();return}
+  if(e.target.closest("#sprefresh")){SP.space=await api("/api/space");renderSpace();return}
+  if(e.target.closest("#spest")){const p=$("spsrc").value.trim();SP.pick=p;SP.dest=$("spdest").value;if(!p)return;
+    SP.est={};renderSpace();const r=await api("/api/compress_est",{path:p});
+    SP.est=r.error?{error:r.error}:{...r,name:p};renderSpace();return}
+  const go=e.target.closest("#spdo"),zip=e.target.closest("#spzip");
+  if(go||zip){const p=$("spsrc").value.trim()||SP.pick||"",d=$("spdest").value||SP.dest||"";SP.pick=p;SP.dest=d;
+    if(!p){toast("Hãy nhập đường dẫn thư mục");return}
+    if(go&&!d){toast("Chọn ổ đích trước");return}
+    const msg=go?`Chuyển “${p}” sang ổ đã chọn và để lại liên kết ở chỗ cũ?\n\nBản gốc sẽ được chuyển vào Thùng rác sau khi bản chép được kiểm tra khớp.`
+      :`Nén “${p}” thành .tar.gz?\n\nBản gốc sẽ được chuyển vào Thùng rác sau khi tệp nén được kiểm tra đọc lại được.`;
+    if(!confirm(msg))return;
+    SP.jobres=null;
+    const r=await api(go?"/api/move_out":"/api/compress",{path:p,dest:d});
+    if(!r.ok){toast("⚠️ "+esc(r.error||"Không bắt đầu được"));return}
+    SP.space=await api("/api/space");renderSpace();watchJob();return}
+});
+
 /* ================= 003: Máy & cài đặt ================= */
 const dur=s=>{if(s==null)return"—";const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+" ngày ":"")+(h?h+" giờ ":"")+m+" phút"};
 const when=t=>t?new Date(t*1000).toLocaleString("vi-VN"):"";
@@ -6914,6 +7719,8 @@ document.addEventListener("click",async e=>{
   const ts=e.target.closest("[data-tool]");if(ts){setTool(ts.dataset.tool);return}
   const st=e.target.closest("[data-tstart]");if(st){TL[st.dataset.tstart].sel=new Set();startTool(st.dataset.tstart);return}
   const tc=e.target.closest("[data-tclear]");if(tc){TL[tc.dataset.tclear].sel=new Set();renderTool();return}
+  const tcl=e.target.closest("[data-tclone]");if(tcl){cloneDupes([tcl.dataset.tclone]);return}
+  if(e.target.closest("#cloneAll")){const d=TL.dupes.data;if(d&&d.groups)cloneDupes(d.groups.map(g=>g.gid));return}
   const td=e.target.closest("[data-tdel]");if(td){toolDelete(td.dataset.tdel);return}
   const tp=e.target.closest("[data-tpick]");
   if(tp){const n=tp.dataset.tpick,t=TL[n==="similarAll"||n==="similarRest"?"similar":n];t.sel=new Set();
@@ -6972,12 +7779,13 @@ document.addEventListener("dblclick",e=>{
 });
 document.addEventListener("change",e=>{
   const t=e.target;
+  if(t.id==="usedf"){usedf=t.value;try{localStorage.setItem("donmac.usedf",usedf)}catch(_){}const T1=cur();const ok1=new Set(baseList().map(x=>x.id));T1.sel=new Set([...T1.sel].filter(i=>ok1.has(i)));pvFor=null;renderTable();return}
   if(t.id==="thr"){thr=+t.value;try{localStorage.setItem("donmac.thr",String(thr))}catch(_){}const T0=cur();const ok=new Set(baseList().map(x=>x.id));T0.sel=new Set([...T0.sel].filter(i=>ok.has(i)));pvFor=null;renderTable();return}
   if(t.dataset.id){t.checked?selected.add(t.dataset.id):selected.delete(t.dataset.id);renderSuggest()}
   if(t.dataset.catbox){for(const i of items)if(i.cat===t.dataset.catbox)t.checked?selected.add(i.id):selected.delete(i.id);renderSuggest()}
 });
 document.addEventListener("keydown",e=>{
-  if(tab==="suggest"||tab==="tools"||tab==="machine"||tab==="activity"||tab==="optim"||e.target.matches("input,textarea,select"))return;
+  if(tab==="suggest"||tab==="tools"||tab==="machine"||tab==="activity"||tab==="optim"||tab==="space"||e.target.matches("input,textarea,select"))return;
   const meta=e.metaKey||e.ctrlKey, t=cur();
   if(meta&&(e.key==="Backspace"||e.key==="Delete")){e.preventDefault();if(!$("go").disabled)deleteSelected();return}
   if(meta&&e.key.toLowerCase()==="a"){e.preventDefault();t.sel=new Set(visibleOrder().filter(x=>x.deletable).map(x=>x.id));paintSel();return}
@@ -6999,7 +7807,7 @@ setInterval(()=>{if(!dead)api("/api/ping",{}).catch(()=>{})},20000);
 addEventListener("pagehide",()=>{try{navigator.sendBeacon("/api/bye?t="+TOKEN)}catch(e){}});
 addEventListener("pageshow",e=>{if(e.persisted&&!dead)api("/api/ping",{}).catch(()=>{})});
 refresh();
-try{const sv=localStorage.getItem("donmac.tool");if(sv&&TL[sv])tool=sv;const saved=localStorage.getItem("donmac.tab");if(saved&&saved!=="suggest"&&(T[saved]||saved==="tools"||saved==="machine"||saved==="activity"||saved==="optim"))setTab(saved)}catch(e){}
+try{const sv=localStorage.getItem("donmac.tool");if(sv&&TL[sv])tool=sv;const saved=localStorage.getItem("donmac.tab");if(saved&&saved!=="suggest"&&(T[saved]||saved==="tools"||saved==="machine"||saved==="activity"||saved==="optim"||saved==="space"))setTab(saved)}catch(e){}
 </script>
 </body>
 </html>

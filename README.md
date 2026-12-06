@@ -32,6 +32,12 @@ Chạy thử không cần cài: `python3 src/don_mac.py`.
 | Nên xóa khi nào | Mọi lời khuyên có thêm mục “🕒 Nên xóa khi nào”; thư mục Electron/Chromium quen thuộc (CertificateRevocation, Crashpad, ShaderCache…) được giải thích cụ thể |
 | **Hoạt động** | Như Giám sát hoạt động nhưng có giải thích: app/tiến trình nào ngốn RAM, CPU nhiều nhất (gom helper về app chủ), Áp lực bộ nhớ, phát hiện tiến trình bị kẹt (ví dụ `crashpad_handler` ăn 100%+ CPU), vì sao tốn và nên đóng khi nào. Với Brave/Chrome/Edge/Arc/Safari: liệt kê tab, xếp hạng tab nặng nhất (ước tính hoặc đo chính xác), chuyển tới hoặc đóng tab ngay. Không bao giờ cho buộc dừng tiến trình hệ thống. |
 | **Pin & tối ưu** | Pin & sạc (pin còn dùng được bao lâu với đúng những app/tab đang mở và đóng app nào thì thêm được bao nhiêu phút, củ sạc cấp bao nhiêu W so với máy đang dùng, cảnh báo pin tụt khi cắm sạc, app tốn điện nhất theo “Tác động năng lượng”, sức khỏe pin); Kiểm tra nhanh (Tiết kiệm bộ nhớ/tăng tốc phần cứng/chạy nền của Brave–Chrome–Edge, tiện ích nặng hoặc thừa, app chạy từ Tải về, Chế độ nguồn điện thấp, nên khởi động lại); Khởi động cùng máy (tắt/bật LaunchAgent có sao lưu, bỏ/thêm app mở khi đăng nhập); Theo dõi nền mỗi phút (báo tiến trình kẹt, tự buộc dừng crashpad, pin tụt khi cắm sạc, sạc chậm, máy nóng bị hạ xung, thiếu RAM, ổ sắp hết dung lượng dưới ngưỡng bạn đặt) và biểu tượng trên thanh menu; Lịch sử ổ đĩa/RAM/pin, dự báo ngày đầy ổ, ổ đầy vì đâu, đã dọn theo tuần. |
+| **Dung lượng → Bản đồ** | Biểu đồ ô vuông cho cả thư mục nhà: ô càng to càng chiếm nhiều chỗ, bấm để đi sâu vào trong, kèm danh sách và nút mở Finder / chuyển / nén. |
+| **Dung lượng → Chuyển & nén** | Chuyển thư mục nặng sang ổ cắm ngoài rồi để lại liên kết ở chỗ cũ (app vẫn mở như thường), hoặc nén thành .tar.gz với ước tính tiết kiệm trước khi làm. Luôn kiểm chứng bản mới rồi mới chuyển bản gốc vào Thùng rác; có nút đưa về máy / giải nén lại. |
+| **Dung lượng → Có thể giải phóng** | Trống thật bây giờ, lấy lại được ngay (Thùng rác + mục An toàn), ảnh chụp Time Machine, và vì sao Finder báo con số khác. |
+| **Công cụ → Trùng lặp: gộp bằng clone APFS** | Thay vì xóa bản trùng, cho các bản giống hệt nhau dùng chung khối dữ liệu: giữ nguyên mọi đường dẫn mà vẫn lấy lại dung lượng. |
+| **Tệp lớn: lọc theo lần mở** | Chưa mở bao giờ / hơn 1 năm / hơn 2 năm không mở, lấy từ Spotlight. |
+| **Chế độ tiết kiệm** | Spotless Mac dừng hẳn mọi phép đo khi bạn chuyển sang app khác; bật thêm chế độ tiết kiệm thì đo thưa hơn và bỏ phép đo năng lượng tốn CPU nhất. |
 | **Công cụ → Dọn sâu (lập trình)** | Mổ xẻ Gradle (thư viện, build cache, transforms, bản Gradle cũ), Android SDK (system image, NDK, build-tools, platform cũ), snapshot máy ảo Android, image Docker/OrbStack không dùng, cache npm/pnpm/yarn/bun/pip/uv/Poetry/CocoaPods/Rust, bản Python pyenv, và gom node_modules/venv quá 4 tháng không đụng tới. |
 | **Pin & tối ưu → Nhiệt độ** | Máy có đang bị macOS hạ xung CPU vì nóng không (tốc độ CPU %, số nhân bị khóa, kernel_task), nhiệt độ pin, app đang đốt CPU và cách hạ nhiệt. |
 | **Pin & tối ưu → Mạng** | App nào đang tải lên/xuống nhiều nhất (tốc độ theo giây và tổng từ lúc mở), kèm lý do thường gặp: đồng bộ iCloud/Drive, container đang pull, tab video. |
@@ -69,6 +75,8 @@ HOME=/tmp/fho python3 tests/test_optim.py
 FAKE_HOME=/tmp/fhp node tests/ui_optim.js
 HOME=/tmp/fhd python3 tests/test_deep.py
 FAKE_HOME=/tmp/fhq node tests/ui_deep.js
+HOME=/tmp/fhs python3 tests/test_space.py
+FAKE_HOME=/tmp/fhu node tests/ui_space.js
 HOME=/tmp/fh python3 tests/test_tools.py
 node tests/ui_smoke.js                                   # đặt FAKE_HOME=/tmp/fh
 python3 tests/seed_tools_home.py /tmp/fh3 && FAKE_HOME=/tmp/fh3 node tests/ui_tools.js
