@@ -1,98 +1,212 @@
+<div align="center">
+
 # Spotless Mac
 
-Công cụ dọn dung lượng cho macOS, chạy hoàn toàn trên máy bạn. Một file Python duy nhất (chỉ dùng thư viện chuẩn), giao diện giống mục **Dung lượng** của macOS, có xem trước ảnh/tài liệu và giải thích "nên hay không nên xóa" cho từng mục.
+**Dọn dung lượng, theo dõi RAM/CPU và chăm pin cho macOS — chạy hoàn toàn trên máy bạn.**
 
-- Không gửi dữ liệu ra ngoài, không cần mạng. Máy chủ chỉ nghe trên `127.0.1.1` với mã bí mật ngẫu nhiên mỗi lần chạy.
-- Mặc định **chuyển vào Thùng rác**; xóa vĩnh viễn chỉ khi bạn chọn.
-- Chỉ xóa được những mục chính app vừa quét ra (API chỉ nhận id do app cấp, không nhận đường dẫn tùy ý).
+Một tệp Python duy nhất, chỉ dùng thư viện chuẩn. Không cài gói, không gửi dữ liệu ra ngoài, không cần mạng.
 
-![Gỡ app](docs/screenshots/uninstall.png)
+[![Phiên bản](https://img.shields.io/badge/version-7.0.1-0a84ff)](https://github.com/kanrezza/Spotless_mac/releases)
+[![macOS](https://img.shields.io/badge/macOS-12%2B%20(Intel%20%7C%20Apple%20Silicon)-black?logo=apple)](#yêu-cầu)
+[![Python](https://img.shields.io/badge/Python-3.9%2B%20stdlib--only-3776ab?logo=python&logoColor=white)](#yêu-cầu)
+[![Kiểm thử](https://img.shields.io/badge/tests-323%20Python%20%2B%206%20UI-30d158)](#kiểm-thử)
+[![Giấy phép](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-## Cài đặt (macOS)
+<img src="docs/screenshots/uninstall.png" width="860" alt="Giao diện Spotless Mac">
+
+</div>
+
+---
+
+## Spotless Mac là gì
+
+Các công cụ dọn máy thường đưa cho bạn một danh sách dài rồi bảo "xóa đi". Spotless Mac làm ngược lại: với **mọi mục**, nó trả lời năm câu hỏi trước khi bạn bấm bất cứ nút nào.
+
+> **Đây là gì** · **Xóa được gì** · **Vì sao nên cân nhắc** · **Nên làm gì** · **🕒 Nên xóa khi nào**
+
+Ngoài dọn dung lượng, app còn giải thích máy đang chậm, nóng hay hao pin **vì ai** — và cho bạn xử lý ngay tại chỗ.
+
+### Điểm khác biệt
+
+| | |
+|---|---|
+| 🔒 **Chạy cục bộ 100%** | Máy chủ chỉ nghe trên `127.0.0.1` với mã bí mật sinh mới mỗi lần chạy. Không có telemetry, không có tài khoản, không cần Internet. |
+| ♻️ **Lấy lại chỗ mà không xóa gì** | Gộp tệp trùng bằng clone APFS, chuyển thư mục sang ổ ngoài rồi để lại liên kết, nén thành `.tar.gz` — đều giữ nguyên dữ liệu. |
+| ↩︎ **Hoàn tác được** | Mặc định chuyển vào Thùng rác. Một nút đưa cả lần dọn về đúng chỗ cũ. |
+| 🛡 **Không thể xóa nhầm** | API chỉ nhận id do chính app vừa quét ra, không nhận đường dẫn tùy ý. Vùng bảo vệ và danh sách **Luôn giữ** chặn ở mọi đường. |
+| 🪶 **Nhẹ** | Dừng hẳn mọi phép đo khi bạn chuyển sang app khác; có **Chế độ tiết kiệm** cho máy yếu hoặc khi chạy pin. |
+
+---
+
+## Cài đặt
 
 ```bash
+git clone https://github.com/kanrezza/Spotless_mac.git
+cd Spotless_mac
 python3 src/don_mac.py --install
 ```
 
-Lệnh này biên dịch app gốc `Spotless Mac.app` vào thư mục Ứng dụng (cần Xcode Command Line Tools: `xcode-select --install`). Mở bằng Spotlight rồi bật **Toàn quyền truy cập ổ đĩa** cho Spotless Mac một lần là app không hỏi quyền nữa. Cập nhật code sau này chỉ cần chạy lại lệnh trên; quyền đã cấp được giữ nguyên.
+Lệnh trên biên dịch `Spotless Mac.app` vào thư mục **Ứng dụng** rồi mở nó. Cập nhật về sau chỉ cần chạy lại đúng lệnh này — quyền đã cấp vẫn giữ nguyên.
 
-Chạy thử không cần cài: `python3 src/don_mac.py`.
+Muốn chạy thử không cài: `python3 src/don_mac.py`.
+
+### Yêu cầu
+
+| | |
+|---|---|
+| Hệ điều hành | macOS 12 Monterey trở lên, Intel hoặc Apple Silicon |
+| Python | 3.9+ (bản `/usr/bin/python3` có sẵn của macOS là đủ) |
+| Phụ thuộc | Không có. Chỉ dùng thư viện chuẩn |
+| Để biên dịch vỏ app | Xcode Command Line Tools — `xcode-select --install` |
+
+### Sau khi cài
+
+1. Mở **Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Toàn quyền truy cập ổ đĩa**, bật cho Spotless Mac. Không có quyền này, app vẫn chạy nhưng bỏ qua phần lớn `~/Library`.
+2. Lần đầu bấm **Xem tab**, macOS hỏi quyền điều khiển trình duyệt — app chỉ đọc tiêu đề và địa chỉ tab.
+3. Muốn được nhắc khi máy nóng, pin tụt hay ổ sắp đầy: bật **Theo dõi nền** trong *Pin & tối ưu*.
+
+---
 
 ## Tính năng
 
-| Tab | Làm gì |
-|---|---|
-| **Đề xuất** | Gom mọi thứ dọn được: cache, nhật ký, file cài đặt, Docker/OrbStack, Xcode & công cụ lập trình, simulator, thư mục build của dự án (`node_modules`, Rust `target`, `Pods`, `.next`, `.dart_tool`, `build`…), Thùng rác… mỗi mục có nhãn **An toàn / Xem lại / Cẩn thận** kèm lời giải thích. |
-| **Tệp lớn**, **Bản tải về**, **Trình duyệt tệp** | Bảng kiểu macOS, xem trước ảnh/PDF/video/văn bản, Quick Look bằng Space. |
-| **Công cụ → Gỡ app** | Gỡ app cùng dữ liệu đi kèm trong Library. |
-| **Công cụ → Trùng lặp** | File giống hệt nội dung (so bằng SHA-256); luôn giữ lại ít nhất một bản. |
-| **Công cụ → Dữ liệu mồ côi** | Dữ liệu trong Library của app đã gỡ. |
-| **Công cụ → Ảnh giống** | Ảnh trông giống nhau (băm cảm nhận qua `sips`), chỉ để bạn tự chọn; có ô chọn cả nhóm và nút “Chọn tất cả trừ ảnh lớn nhất mỗi nhóm”. |
-| **Công cụ → Dấu vết AI** | File thừa của Claude Code, Claude Desktop, Codex, ChatGPT: phiên bản cũ sau mỗi lần tự cập nhật, transcript/nhật ký/ảnh cũ theo số ngày, máy ảo Cowork, cache của app. File cấu hình, đăng nhập, `CLAUDE.md` và `memory/` không bao giờ bị đụng tới. |
-| Nên xóa khi nào | Mọi lời khuyên có thêm mục “🕒 Nên xóa khi nào”; thư mục Electron/Chromium quen thuộc (CertificateRevocation, Crashpad, ShaderCache…) được giải thích cụ thể |
-| **Hoạt động** | Như Giám sát hoạt động nhưng có giải thích: app/tiến trình nào ngốn RAM, CPU nhiều nhất (gom helper về app chủ), Áp lực bộ nhớ, phát hiện tiến trình bị kẹt (ví dụ `crashpad_handler` ăn 100%+ CPU), vì sao tốn và nên đóng khi nào. Với Brave/Chrome/Edge/Arc/Safari: liệt kê tab, xếp hạng tab nặng nhất (ước tính hoặc đo chính xác), chuyển tới hoặc đóng tab ngay. Không bao giờ cho buộc dừng tiến trình hệ thống. |
-| **Pin & tối ưu** | Pin & sạc (pin còn dùng được bao lâu với đúng những app/tab đang mở và đóng app nào thì thêm được bao nhiêu phút, củ sạc cấp bao nhiêu W so với máy đang dùng, cảnh báo pin tụt khi cắm sạc, app tốn điện nhất theo “Tác động năng lượng”, sức khỏe pin); Kiểm tra nhanh (Tiết kiệm bộ nhớ/tăng tốc phần cứng/chạy nền của Brave–Chrome–Edge, tiện ích nặng hoặc thừa, app chạy từ Tải về, Chế độ nguồn điện thấp, nên khởi động lại); Khởi động cùng máy (tắt/bật LaunchAgent có sao lưu, bỏ/thêm app mở khi đăng nhập); Theo dõi nền mỗi phút (báo tiến trình kẹt, tự buộc dừng crashpad, pin tụt khi cắm sạc, sạc chậm, máy nóng bị hạ xung, thiếu RAM, ổ sắp hết dung lượng dưới ngưỡng bạn đặt) và biểu tượng trên thanh menu; Lịch sử ổ đĩa/RAM/pin, dự báo ngày đầy ổ, ổ đầy vì đâu, đã dọn theo tuần. |
-| **Dung lượng → Bản đồ** | Biểu đồ ô vuông cho cả thư mục nhà: ô càng to càng chiếm nhiều chỗ, bấm để đi sâu vào trong, kèm danh sách và nút mở Finder / chuyển / nén. |
-| **Dung lượng → Chuyển & nén** | Chuyển thư mục nặng sang ổ cắm ngoài rồi để lại liên kết ở chỗ cũ (app vẫn mở như thường), hoặc nén thành .tar.gz với ước tính tiết kiệm trước khi làm. Luôn kiểm chứng bản mới rồi mới chuyển bản gốc vào Thùng rác; có nút đưa về máy / giải nén lại. |
-| **Dung lượng → Có thể giải phóng** | Trống thật bây giờ, lấy lại được ngay (Thùng rác + mục An toàn), ảnh chụp Time Machine, và vì sao Finder báo con số khác. |
-| **Công cụ → Trùng lặp: gộp bằng clone APFS** | Thay vì xóa bản trùng, cho các bản giống hệt nhau dùng chung khối dữ liệu: giữ nguyên mọi đường dẫn mà vẫn lấy lại dung lượng. |
-| **Tệp lớn: lọc theo lần mở** | Chưa mở bao giờ / hơn 1 năm / hơn 2 năm không mở, lấy từ Spotlight. |
-| **Chế độ tiết kiệm** | Spotless Mac dừng hẳn mọi phép đo khi bạn chuyển sang app khác; bật thêm chế độ tiết kiệm thì đo thưa hơn và bỏ phép đo năng lượng tốn CPU nhất. |
-| **Công cụ → Dọn sâu (lập trình)** | Mổ xẻ Gradle (thư viện, build cache, transforms, bản Gradle cũ), Android SDK (system image, NDK, build-tools, platform cũ), snapshot máy ảo Android, image Docker/OrbStack không dùng, cache npm/pnpm/yarn/bun/pip/uv/Poetry/CocoaPods/Rust, bản Python pyenv, và gom node_modules/venv quá 4 tháng không đụng tới. |
-| **Pin & tối ưu → Nhiệt độ** | Máy có đang bị macOS hạ xung CPU vì nóng không (tốc độ CPU %, số nhân bị khóa, kernel_task), nhiệt độ pin, app đang đốt CPU và cách hạ nhiệt. |
-| **Pin & tối ưu → Mạng** | App nào đang tải lên/xuống nhiều nhất (tốc độ theo giây và tổng từ lúc mở), kèm lý do thường gặp: đồng bộ iCloud/Drive, container đang pull, tab video. |
-| **Pin & tối ưu → Quyền riêng tư** | Liệt kê app đang có quyền Camera, Micro, Ghi màn hình, Trợ năng, Theo dõi bàn phím, Toàn quyền ổ đĩa…; đánh dấu app đã gỡ nhưng còn quyền; mở thẳng trang cài đặt tương ứng (chỉ đọc, không tự sửa quyền). |
-| **Pin & tối ưu → Hoàn tác** | Gom theo từng lần dọn; một nút đưa mọi file của lần đó từ Thùng rác về đúng chỗ cũ, bỏ qua mục đã rời Thùng rác hoặc chỗ cũ đã có tệp khác. |
-| **Máy & cài đặt** | Dọn tự động theo lịch, danh sách **Luôn giữ**, lịch sử dọn dẹp, trạng thái máy, mục tự khởi động, bảo mật cơ bản (chỉ xem). |
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/space-map.png" alt="Bản đồ dung lượng"></td>
+<td width="50%"><img src="docs/screenshots/activity.png" alt="Tab Hoạt động"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/battery.png" alt="Pin và sạc"></td>
+<td width="50%"><img src="docs/screenshots/browser-tabs.png" alt="Tab trình duyệt nặng nhất"></td>
+</tr>
+</table>
 
-### Dòng lệnh
+<sub>Ảnh chụp từ dữ liệu mẫu dùng trong kiểm thử.</sub>
+
+### 🧹 Dọn dung lượng
+
+- **Đề xuất** — gom mọi thứ dọn được vào một chỗ: bộ nhớ đệm, nhật ký, tệp cài đặt, Docker/OrbStack, Xcode, simulator, thư mục build của dự án (`node_modules`, Rust `target`, `Pods`, `.next`, `.dart_tool`, `build`…), Thùng rác. Mỗi mục có nhãn **An toàn / Xem lại / Cẩn thận** và lời giải thích đầy đủ.
+- **Tệp lớn · Bản tải về · Trình duyệt tệp** — bảng kiểu macOS, xem trước ảnh/PDF/video/văn bản, Quick Look bằng `Space`. Lọc theo lần mở gần nhất: *chưa mở bao giờ · hơn 1 năm · hơn 2 năm*.
+- **Dung lượng → Bản đồ** — biểu đồ ô vuông cho cả thư mục nhà, bấm để đi sâu vào trong.
+- **Dung lượng → Có thể giải phóng** — chỗ trống thật, phần lấy lại được ngay, và vì sao Finder báo con số khác.
+
+### ♻️ Lấy lại chỗ mà không mất dữ liệu
+
+- **Gộp trùng bằng clone APFS** — các bản giống hệt nhau dùng chung khối dữ liệu trên ổ: mọi đường dẫn vẫn mở được như cũ.
+- **Chuyển sang ổ ngoài** — di chuyển thư mục nặng rồi để lại liên kết ở chỗ cũ; app vẫn mở bình thường khi có cắm ổ. Có nút đưa về máy.
+- **Nén thành `.tar.gz`** — ước tính tiết kiệm trước khi làm, giải nén lại bất cứ lúc nào.
+- Cả ba đều **kiểm chứng bản mới** (đếm đủ tệp, đúng tổng byte, đọc lại được) rồi mới đụng tới bản gốc.
+
+### 🔧 Công cụ chuyên sâu
+
+| Công cụ | Làm gì |
+|---|---|
+| **Gỡ app** | Gỡ app cùng dữ liệu đi kèm trong `~/Library`. |
+| **Trùng lặp** | Tệp giống hệt nội dung, so bằng SHA-256; luôn giữ lại ít nhất một bản. |
+| **Dữ liệu mồ côi** | Dữ liệu còn sót của app đã gỡ. |
+| **Ảnh giống** | Ảnh trông giống nhau (băm cảm nhận qua `sips`), chọn cả nhóm hoặc "trừ ảnh lớn nhất". |
+| **Dấu vết AI** | Tệp thừa của Claude Code, Claude Desktop, Codex, ChatGPT: bản cũ sau mỗi lần tự cập nhật, transcript và nhật ký quá hạn, máy ảo Cowork. Không bao giờ đụng vào cấu hình, đăng nhập, `CLAUDE.md` hay `memory/`. |
+| **Dọn sâu (lập trình)** | Mổ xẻ Gradle, Android SDK (system image, NDK, build-tools), snapshot máy ảo Android, image Docker không dùng, cache npm/pnpm/yarn/bun/pip/uv/Poetry/CocoaPods/Rust, bản Python pyenv, và `node_modules`/venv quá 4 tháng không đụng tới. |
+
+### 📊 Hoạt động
+
+Giống Giám sát hoạt động, nhưng có giải thích và có nút xử lý:
+
+- Gom tiến trình con về app chủ — hàng chục "Helper (Renderer)" thành một dòng **Brave Browser**.
+- **Có nên đóng?** cho từng app: *Nên đóng · Có thể đóng · Đang hoạt động · Nhẹ, cứ để · Hệ thống*, kèm lý do.
+- Phát hiện tiến trình bị kẹt (ví dụ `crashpad_handler` ăn hơn 100% CPU) và cảnh báo rò rỉ bộ nhớ theo xu hướng RAM.
+- **Xem tab** cho Brave/Chrome/Edge/Arc/Safari: xếp hạng tab nặng nhất, đánh dấu tab nên đóng, đóng hàng loạt.
+- Không bao giờ cho buộc dừng tiến trình hệ thống.
+
+### 🔋 Pin & tối ưu
+
+| Mục | Làm gì |
+|---|---|
+| **Pin & sạc** | Pin còn dùng được bao lâu với đúng những app đang mở, và **đóng app nào thì thêm được bao nhiêu phút**. Củ sạc cấp bao nhiêu W so với mức máy đang dùng, cảnh báo pin tụt dù cắm sạc, sức khỏe pin. |
+| **Nhiệt độ** | Máy có đang bị macOS hạ xung vì nóng không, app nào đang đốt CPU, và xử lý ngay tại chỗ. |
+| **Mạng** | App nào đang tải lên/xuống nhiều nhất, kèm lý do thường gặp. |
+| **Quyền riêng tư** | App nào có quyền Camera, Micro, Ghi màn hình, Trợ năng, Toàn quyền ổ đĩa; đánh dấu app đã gỡ mà quyền vẫn còn. Chỉ đọc. |
+| **Kiểm tra nhanh** | Tiết kiệm bộ nhớ và tăng tốc phần cứng của trình duyệt, tiện ích nặng hoặc thừa, app chạy từ Tải về, nên khởi động lại. |
+| **Khởi động cùng máy** | Bật/tắt LaunchAgent (có sao lưu để bật lại) và app mở khi đăng nhập. |
+| **Theo dõi nền** | Chạy mỗi phút kể cả khi app đóng: báo tiến trình kẹt, pin tụt, sạc chậm, máy nóng, thiếu RAM, ổ sắp đầy. Kèm biểu tượng trên thanh menu. |
+| **Hoàn tác · Lịch sử** | Đưa cả một lần dọn về chỗ cũ; biểu đồ ổ đĩa/RAM/pin, dự báo ngày đầy ổ, đã dọn bao nhiêu mỗi tuần. |
+
+---
+
+## Dòng lệnh
 
 ```bash
-python3 src/don_mac.py --auto-clean --dry-run --min-mb 200   # xem trước
-python3 src/don_mac.py --auto-clean --min-mb 200             # dọn các mục An toàn
+python3 src/don_mac.py                                    # chạy thử, không cài
+python3 src/don_mac.py --install                          # cài vào thư mục Ứng dụng
+python3 src/don_mac.py --auto-clean --dry-run --min-mb 200  # xem trước
+python3 src/don_mac.py --auto-clean --min-mb 200            # dọn các mục An toàn
 ```
 
-`--auto-clean` chỉ chạm nhóm bộ nhớ đệm, nhật ký, file cài đặt đã cài app và cache công cụ, mức **An toàn**, bỏ qua mục trong danh sách Luôn giữ và ghi vào lịch sử.
+`--auto-clean` chỉ chạm vào bộ nhớ đệm, nhật ký, tệp cài đặt đã dùng xong và cache công cụ ở mức **An toàn**, bỏ qua mục trong **Luôn giữ**, và ghi lại vào lịch sử. Dùng được với `launchd` để dọn theo lịch.
+
+---
 
 ## An toàn dữ liệu
 
-- Vùng bảo vệ (thư mục nhà, Documents, Keychains, `.ssh`…) không bao giờ xóa được.
-- Mục trong **Luôn giữ**, và thư mục chứa chúng, không xóa được bằng bất kỳ đường nào.
-- Spotless Mac không đổi cài đặt hệ thống và không phải phần mềm diệt virus; phần bảo mật chỉ hiển thị trạng thái.
-- Một số thao tác luôn xóa vĩnh viễn (Docker, Homebrew, simulator, snapshot Time Machine): app báo rõ trước khi xóa.
+- **Vùng bảo vệ** — thư mục nhà, Documents, Keychains, `.ssh`… không bao giờ xóa được.
+- **Luôn giữ** — mục trong danh sách này, và thư mục chứa chúng, bị chặn ở mọi đường.
+- **Mặc định là Thùng rác.** Xóa vĩnh viễn chỉ khi bạn chọn, hoặc với những thao tác bản chất không thể hoàn tác (Docker prune, Homebrew cleanup, simulator, snapshot Time Machine) — và app nói rõ trước.
+- **Chỉ xóa thứ vừa quét ra.** API nhận id do chính app cấp, không nhận đường dẫn tùy ý.
+- Spotless Mac **không sửa cài đặt hệ thống** và không phải phần mềm diệt virus. Phần bảo mật và quyền riêng tư chỉ hiển thị trạng thái, việc thay đổi do bạn làm trong Cài đặt hệ thống.
 
-## Kiểm thử
+---
 
-Chạy được trên Linux hoặc macOS với thư mục nhà giả (cần Node + Playwright cho kiểm thử giao diện):
-
-```bash
-python3 tests/make_fake_home.py /tmp/fh
-HOME=/tmp/fh python3 tests/test_core.py
-HOME=/tmp/fh python3 tests/test_advice.py
-python3 tests/test_activity.py
-FAKE_HOME=/tmp/fha node tests/ui_activity.js
-HOME=/tmp/fho python3 tests/test_optim.py
-FAKE_HOME=/tmp/fhp node tests/ui_optim.js
-HOME=/tmp/fhd python3 tests/test_deep.py
-FAKE_HOME=/tmp/fhq node tests/ui_deep.js
-HOME=/tmp/fhs python3 tests/test_space.py
-FAKE_HOME=/tmp/fhu node tests/ui_space.js
-HOME=/tmp/fh python3 tests/test_tools.py
-node tests/ui_smoke.js                                   # đặt FAKE_HOME=/tmp/fh
-python3 tests/seed_tools_home.py /tmp/fh3 && FAKE_HOME=/tmp/fh3 node tests/ui_tools.js
-```
-
-Các phần chỉ kiểm được trên máy Mac thật: `mdls`, `qlmanage`, `sips`, biên dịch Swift, `launchctl`, lệnh bảo mật.
-
-## Cấu trúc
+## Kiến trúc
 
 ```
-src/don_mac.py     toàn bộ ứng dụng (server, giao diện nhúng, trình cài app)
-tests/             kiểm thử
-specs/             đặc tả theo Spec Kit: 001 duyệt tệp + xem trước, 002 lời khuyên, 003 bộ công cụ mở rộng
+src/don_mac.py     toàn bộ ứng dụng: máy chủ HTTP cục bộ, giao diện nhúng, trình cài app
+tests/             323 kiểm tra Python + 6 bộ kiểm thử giao diện (Playwright)
+docs/screenshots/  ảnh chụp giao diện
+specs/             đặc tả theo Spec Kit, 001 → 007
 .specify/          hiến pháp dự án và mẫu Spec Kit
 ```
 
+Một tệp ~8.200 dòng, không phụ thuộc bên ngoài: tải về là chạy, đọc được toàn bộ mã trước khi cấp quyền cho nó.
+
+| Đặc tả | Nội dung |
+|---|---|
+| [001](specs/001-storage-browser-preview) | Duyệt tệp và xem trước |
+| [002](specs/002-review-advice) | Lời khuyên 5 phần cho mọi mục |
+| [003](specs/003-more-tools) | Bộ công cụ mở rộng |
+| [004](specs/004-activity) | Tab Hoạt động (RAM/CPU) |
+| [005](specs/005-optimize) | Pin, theo dõi nền, thanh menu, lịch sử |
+| [006](specs/006-deep) | Dọn sâu, hoàn tác, nhiệt độ, mạng, quyền riêng tư |
+| [007](specs/007-space) | Tối ưu dung lượng và làm app nhẹ hơn |
+
+---
+
+## Kiểm thử
+
+Chạy được trên Linux hoặc macOS với thư mục nhà giả. Kiểm thử giao diện cần Node + Playwright.
+
+```bash
+# Python
+python3 tests/make_fake_home.py /tmp/fh
+HOME=/tmp/fh python3 tests/test_core.py
+HOME=/tmp/fh python3 tests/test_advice.py
+HOME=/tmp/fh python3 tests/test_tools.py
+python3 tests/test_activity.py
+HOME=/tmp/fho python3 tests/test_optim.py
+HOME=/tmp/fhd python3 tests/test_deep.py
+HOME=/tmp/fhs python3 tests/test_space.py
+
+# Giao diện
+FAKE_HOME=/tmp/fh  node tests/ui_smoke.js
+FAKE_HOME=/tmp/fha node tests/ui_activity.js
+FAKE_HOME=/tmp/fhp node tests/ui_optim.js
+FAKE_HOME=/tmp/fhq node tests/ui_deep.js
+FAKE_HOME=/tmp/fhu node tests/ui_space.js
+python3 tests/seed_tools_home.py /tmp/fh3 && FAKE_HOME=/tmp/fh3 node tests/ui_tools.js
+```
+
+Những phần chỉ kiểm được trên máy Mac thật: `mdls`, `qlmanage`, `sips`, `clonefile`, `ditto`, biên dịch Swift, `launchctl`, và các lệnh đọc thông tin bảo mật.
+
+---
+
 ## Giấy phép
 
-MIT, xem [LICENSE](LICENSE).
+[MIT](LICENSE) © 2026 trandanh
