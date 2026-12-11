@@ -6,10 +6,10 @@
 
 Một tệp Python duy nhất, chỉ dùng thư viện chuẩn. Không cài gói, không gửi dữ liệu ra ngoài.
 
-[![Phiên bản](https://img.shields.io/badge/version-7.0.1-0a84ff)](https://github.com/kanrezza/Spotless_mac/releases)
+[![Phiên bản](https://img.shields.io/badge/version-7.1.0-0a84ff)](https://github.com/kanrezza/Spotless_mac/releases)
 [![macOS](https://img.shields.io/badge/macOS-12%2B-black?logo=apple)](#yêu-cầu)
 [![Python](https://img.shields.io/badge/Python-3.9%2B%20stdlib--only-3776ab?logo=python&logoColor=white)](#yêu-cầu)
-[![Kiểm thử](https://img.shields.io/badge/tests-323%20Python%20%2B%206%20UI-30d158)](#phát-triển)
+[![Kiểm thử](https://img.shields.io/badge/tests-333%20Python%20%2B%206%20UI-30d158)](#phát-triển)
 [![Giấy phép](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
 <img src="docs/screenshots/space-map.png" width="820" alt="Spotless Mac">
@@ -49,7 +49,7 @@ macOS 12+ (Intel hoặc Apple Silicon) · Python 3.9+ (bản có sẵn của mac
 
 **Công cụ** — gỡ app kèm dữ liệu, tệp trùng (SHA-256), dữ liệu mồ côi, ảnh giống nhau, dấu vết của Claude/Codex/ChatGPT, và dọn sâu cho lập trình viên (Gradle, Android SDK, Docker, npm/pip/pyenv, `node_modules` bỏ quên).
 
-**Hoạt động** — như Giám sát hoạt động nhưng gom tiến trình con về app chủ, trả lời *có nên đóng không* cho từng app, phát hiện tiến trình kẹt và rò rỉ bộ nhớ, xếp hạng tab trình duyệt nặng nhất để đóng ngay.
+**Hoạt động** — như Giám sát hoạt động nhưng gom tiến trình con về app chủ, trả lời *có nên đóng không* cho từng app, phát hiện tiến trình kẹt và rò rỉ bộ nhớ, xếp hạng tab trình duyệt nặng nhất để đóng ngay. Nút **Kết thúc phiên làm việc** tìm những gì còn sót lại sau khi bạn thoát app — máy ảo Android, Gradle daemon, dev server, container Docker, tiến trình mồ côi — và dừng tất cả bằng một nút.
 
 **Pin & tối ưu** — pin còn dùng được bao lâu và đóng app nào thì thêm bao nhiêu phút, công suất củ sạc so với mức máy đang dùng, nhiệt độ và hạ xung, mạng theo app, quyền riêng tư, mục khởi động cùng máy, theo dõi nền kèm biểu tượng thanh menu, hoàn tác và lịch sử.
 
@@ -59,6 +59,7 @@ macOS 12+ (Intel hoặc Apple Silicon) · Python 3.9+ (bản có sẵn của mac
 <table>
 <tr><td><img src="docs/screenshots/activity.png" alt="Hoạt động"></td><td><img src="docs/screenshots/battery.png" alt="Pin và sạc"></td></tr>
 <tr><td><img src="docs/screenshots/browser-tabs.png" alt="Tab trình duyệt"></td><td><img src="docs/screenshots/dev-deep.png" alt="Dọn sâu"></td></tr>
+<tr><td><img src="docs/screenshots/end-session.png" alt="Kết thúc phiên làm việc"></td><td><img src="docs/screenshots/space-map.png" alt="Bản đồ dung lượng"></td></tr>
 </table>
 
 <sub>Ảnh chụp từ dữ liệu mẫu dùng trong kiểm thử.</sub>
@@ -83,7 +84,7 @@ python3 src/don_mac.py --auto-clean --min-mb 200             # dọn các mục 
 
 ```
 src/don_mac.py   toàn bộ ứng dụng (~8.200 dòng): máy chủ cục bộ, giao diện nhúng, trình cài app
-tests/           323 kiểm tra Python + 6 bộ kiểm thử giao diện (Playwright)
+tests/           333 kiểm tra Python + 6 bộ kiểm thử giao diện (Playwright)
 specs/           đặc tả theo Spec Kit, 001 → 007
 ```
 

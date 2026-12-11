@@ -62,6 +62,22 @@ const ok = m => console.log('✓ ' + m);
       const left = await p.$$eval('.tabsbox .tabrow', r => r.map(x => x.textContent));
       if (!left.some(x => x.includes('đang xem'))) fail('đóng hàng loạt làm mất tab đang xem');
       ok('Đóng tất cả tab nên đóng → còn ' + left.length + ' tab, giữ tab đang xem');
+      await p.click('#assion');
+      await p.waitForSelector('[data-sskey]', {timeout: 30000});
+      const ssTxt = await p.$eval('#a-list', x => x.textContent);
+      for (const w of ['Kết thúc phiên làm việc', 'Máy ảo Android', 'Gradle daemon', 'container Docker', 'Tiến trình bị kẹt'])
+        if (!ssTxt.includes(w)) fail('bảng kết thúc phiên thiếu: ' + w);
+      if (!ssTxt.includes('giải phóng khoảng')) fail('thiếu ước tính RAM giải phóng');
+      ok('Kết thúc phiên: liệt kê máy ảo, daemon, container, tiến trình kẹt + ước tính');
+      await p.screenshot({path: `${OUT}/session.png`, fullPage: true});
+      await p.click('#ssNone');
+      await p.waitForFunction(() => document.querySelector('#a-list').textContent.includes('Chọn 0/'), null, {timeout: 10000});
+      await p.click('#ssAll');
+      await p.waitForFunction(() => !document.querySelector('#a-list').textContent.includes('Chọn 0/'), null, {timeout: 10000});
+      ok('chọn tất cả / bỏ chọn');
+      await p.click('#ssClose');
+      await p.waitForSelector('#a-list .arow', {timeout: 20000});
+      ok('đóng bảng, quay lại danh sách');
       // Buộc dừng crashpad (tiến trình thật)
       await p.click('#a-sug [data-akill]');
       await p.waitForFunction(() => !document.querySelector('#a-sug').textContent.includes('crashpad'), null, {timeout: 15000});

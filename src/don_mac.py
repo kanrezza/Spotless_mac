@@ -40,7 +40,7 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "7.0.1"
+VERSION = "7.1.0"
 APP_NAME = "Spotless Mac"
 LEGACY_APP_NAMES = ("Dọn Mac",)  # tên cũ: bị gỡ khi cài bản mới (giữ nguyên mã gói/dữ liệu)
 APP_BUNDLE_ID = "local.donmac.app"
@@ -5982,6 +5982,185 @@ def start_job(kind, fn, *a):
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ 008: kết thúc phiên làm việc
+# (mẫu khớp trong tên + tham số dòng lệnh, nhóm, tên hiển thị, đây là gì, vì sao còn chạy, cách dừng)
+SESSION_RULES = [
+    (r"qemu-system|/emulator/emulator|emulator64|/Emulator\.app", "vm", "Máy ảo Android (Emulator)",
+     "Điện thoại Android ảo do Android Studio mở.",
+     "Thoát Android Studio KHÔNG tắt máy ảo: nó là tiến trình riêng, vẫn chạy cả hệ điều hành Android bên trong.",
+     "Tắt hẳn. Lần sau mở lại mất 10–30 giây nhờ Quick Boot."),
+    (r"com\.apple\.CoreSimulator|launchd_sim|SimulatorTrampoline|/Simulator\.app", "vm", "Simulator của Xcode",
+     "iPhone/iPad ảo của Xcode.", "Simulator vẫn chạy nền sau khi bạn đóng Xcode.",
+     "Tắt hẳn; dữ liệu trong simulator vẫn còn."),
+    (r"com\.apple\.Virtualization\.VirtualMachine|\bvfkit\b|UTM|VirtualBoxVM|vmware-vmx|prl_vm_app", "vm", "Máy ảo",
+     "Máy ảo đang chạy.", "Máy ảo chiếm RAM cố định kể cả khi bạn không dùng tới.",
+     "Tắt trong app quản lý nó, hoặc buộc dừng ở đây."),
+    (r"OrbStack|dockerd|com\.docker\.|docker-desktop|colima", "vm", "Docker / OrbStack",
+     "Máy ảo Linux chạy container.", "Nó tự khởi động cùng máy và ở lại suốt phiên làm việc.",
+     "Dừng container rồi thoát app."),
+    (r"GradleDaemon|org\.gradle\.launcher\.daemon|gradle-launcher", "build", "Gradle daemon",
+     "Tiến trình Java mà Gradle giữ lại để lần build sau nhanh hơn.",
+     "Gradle cố tình giữ daemon sống 3 giờ sau khi build xong, kể cả khi đã thoát IDE.",
+     "Dừng an toàn: lần build sau chỉ chậm hơn vài giây. Lệnh tương đương: ./gradlew --stop"),
+    (r"KotlinCompileDaemon|kotlin-daemon", "build", "Kotlin compile daemon",
+     "Trình biên dịch Kotlin giữ sẵn trong bộ nhớ.", "Cũng sống lâu sau khi build xong.",
+     "Dừng an toàn, tự bật lại khi cần."),
+    (r"SourceKitService|XCBBuildService|swift-frontend", "build", "Dịch vụ nền của Xcode",
+     "Phân tích mã Swift và build.", "Còn lại sau khi đóng Xcode.", "Dừng an toàn."),
+    (r"\bnode\b.*(vite|webpack|next|nuxt|react-scripts|nodemon|metro|expo|ng serve|turbopack|watchman)", "build",
+     "Máy chủ dev (Node)", "Dev server hoặc trình theo dõi tệp của dự án web.",
+     "Nó chạy trong terminal, đóng cửa sổ IDE không tắt nó.", "Dừng an toàn: chạy lại bằng npm run dev."),
+    (r"\bdart\b|flutter_tools|\bjava\b.*(Metals|bsp)", "build", "Công cụ build khác",
+     "Tiến trình build hoặc phân tích mã của dự án.", "Còn sót sau phiên làm việc.", "Dừng an toàn."),
+    (r"(^|/)(esbuild|tsserver|typescript-language-server|pyright|rust-analyzer|gopls|clangd|jdtls)", "build",
+     "Language server", "Trình gợi ý mã của trình soạn thảo.", "Còn chạy sau khi đóng cửa sổ dự án.",
+     "Dừng an toàn, trình soạn thảo tự mở lại khi cần."),
+]
+SESSION_CATS = {
+    "stuck": ("Tiến trình bị kẹt", "Đang đốt CPU vô ích — làm nóng máy và hao pin nhiều nhất."),
+    "vm": ("Máy ảo còn chạy", "Chiếm RAM cố định và giữ CPU bận kể cả khi bạn không nhìn tới."),
+    "build": ("Công cụ build còn sót", "Daemon và dev server sống lâu hơn phiên làm việc của bạn."),
+    "orphan": ("Tiến trình mồ côi", "App chính đã thoát nhưng tiến trình con vẫn còn."),
+    "idle": ("App nặng đang rảnh", "Vẫn mở nhưng không dùng tới; đóng đi để máy nhẹ và mát hơn."),
+}
+CAT_ORDER = ["stuck", "vm", "build", "orphan", "idle"]
+
+
+def proc_args(text=None):
+    out = {}
+    for ln in (text if text is not None else ps_text("pid=,args=")).splitlines():
+        p = ln.strip().split(None, 1)
+        if len(p) == 2 and p[0].isdigit():
+            out[int(p[0])] = p[1]
+    return out
+
+
+def _match_rule(hay):
+    for pat, cat, label, what, why, how in SESSION_RULES:
+        if re.search(pat, hay, re.I):
+            return cat, label, what, why, how
+    return None
+
+
+def session_scan(groups=None, args_text=None, mem=None, docker_n=None):
+    """Tìm những gì còn sót lại sau một phiên làm việc: máy ảo, daemon build, tiến trình mồ côi, tiến trình kẹt."""
+    mem = mem if mem is not None else mem_summary()
+    groups = groups if groups is not None else proc_snapshot(mem=mem)
+    args = proc_args(args_text)
+    items, seen = [], set()
+    for g in groups:
+        if g.get("self"):
+            continue
+        procs = [p for p in g["procs"] if p.get("killable")]
+        stuck = [p for p in g["procs"] if any(f["lv"] == "bad" for f in p["flags"]) and p.get("killable")]
+        if stuck:
+            for p in stuck:
+                items.append({"key": f"p:{p['pid']}", "cat": "stuck", "label": p["name"],
+                              "owner": p.get("owner") or g["label"], "procs": [[p["pid"], p["name"]]],
+                              "mem": p["mem"], "cpu": p["cpu"], "quit": "",
+                              "what": "Bộ thu báo cáo sự cố của app dùng lõi Chromium/Electron.",
+                              "why": f"Đang dùng {p['cpu']:.0f}% CPU dù lẽ ra gần như 0%: nó bị kẹt vòng lặp.",
+                              "how": "Buộc dừng an toàn — app chủ vẫn chạy bình thường.", "on": True})
+                seen.add(p["pid"])
+        hay = " ".join(filter(None, [g["label"], g.get("bid") or ""]
+                             + [p["name"] for p in g["procs"]]
+                             + [args.get(p["pid"], "") for p in g["procs"]]))
+        hit = _match_rule(hay)
+        pids = [p["pid"] for p in procs if p["pid"] not in seen]
+        if g["system"] and not hit:
+            continue
+        bundle = g.get("bundle")
+        main_alive = (not bundle) or any(p["path"].startswith(bundle + "/Contents/MacOS/") for p in g["procs"])
+        if hit and pids:
+            cat, label, what, why, how = hit
+            items.append({"key": g["key"], "cat": cat, "label": label if label not in g["label"] else g["label"],
+                          "owner": g["label"] if label != g["label"] else "",
+                          "procs": [[p["pid"], p["name"]] for p in g["procs"] if p["pid"] in pids],
+                          "mem": g["mem"], "cpu": g["cpu"],
+                          "quit": g["bundle"] if g.get("can_quit") and main_alive else "",
+                          "what": what, "why": why, "how": how, "on": True})
+            seen.update(pids)
+        elif bundle and not main_alive and pids and not g["system"]:
+            items.append({"key": g["key"], "cat": "orphan", "label": g["label"], "owner": "",
+                          "procs": [[p["pid"], p["name"]] for p in g["procs"] if p["pid"] in pids], "mem": g["mem"],
+                          "cpu": g["cpu"], "quit": "",
+                          "what": f"Tiến trình con của {g['label']}.",
+                          "why": "Bạn đã thoát app nhưng các tiến trình này vẫn còn, vẫn giữ RAM.",
+                          "how": "Buộc dừng an toàn: app chính không còn chạy nữa.", "on": True})
+            seen.update(pids)
+        elif g.get("can_quit") and main_alive and g["mem"] >= GB and g.get("idle") and not g["system"]:
+            items.append({"key": g["key"], "cat": "idle", "label": g["label"], "owner": "",
+                          "procs": [], "mem": g["mem"], "cpu": g["cpu"], "quit": g["bundle"],
+                          "what": f"Ứng dụng {g['label']} đang mở.",
+                          "why": f"Giữ {hd(g['mem'])} RAM nhưng gần như không dùng CPU — có vẻ bạn đã xong việc với nó.",
+                          "how": "Thoát như bấm ⌘Q: app sẽ hỏi lưu nếu còn tài liệu chưa lưu.", "on": False})
+    if docker_n is None:
+        docker_n = 0
+        if shutil.which("docker"):
+            r = run(["docker", "ps", "-q"], 30)
+            docker_n = len([x for x in (r.stdout.splitlines() if r and r.returncode == 0 else []) if x.strip()])
+    if docker_n:
+        items.append({"key": "cmd:docker", "cat": "vm", "label": f"{docker_n} container Docker đang chạy",
+                      "owner": "", "procs": [], "mem": 0, "cpu": 0, "quit": "", "cmd": True,
+                      "what": "Container trong máy ảo Docker/OrbStack.",
+                      "why": "Container chạy tiếp cho tới khi bạn dừng, kể cả khi đã đóng terminal.",
+                      "how": "Dừng bằng docker stop; dữ liệu trong volume vẫn còn.", "on": True})
+    order = {c: i for i, c in enumerate(CAT_ORDER)}
+    items.sort(key=lambda x: (order.get(x["cat"], 9), -(x["cpu"] or 0), -(x["mem"] or 0)))
+    picked = [x for x in items if x["on"]]
+    return {"items": items, "mem": mem, "cats": SESSION_CATS,
+            "free_mem": sum(x["mem"] for x in picked), "free_cpu": round(sum(x["cpu"] for x in picked), 1),
+            "n_on": len(picked), "ncpu": os.cpu_count() or 1, "t": time.time()}
+
+
+def end_session(keys, step=None):
+    """Dừng những gì người dùng đã chọn, rồi đo lại RAM để biết thực sự giải phóng được bao nhiêu."""
+    step = step or (lambda *_: None)
+    keys = [k for k in (keys or []) if isinstance(k, str)][:80]
+    if not keys:
+        return {"ok": False, "error": "Chưa chọn mục nào."}
+    before = (mem_summary() or {}).get("used")
+    scan = session_scan()
+    by = {x["key"]: x for x in scan["items"]}
+    done, failed = [], []
+    for k in keys:
+        it = by.get(k)
+        if not it:
+            failed.append(f"{k}: không còn trong danh sách, có thể đã tự tắt")
+            continue
+        name = it["label"]
+        step(f"Đang dừng {name}…")
+        if it.get("cmd"):
+            r = run(["sh", "-c", "docker stop $(docker ps -q)"], 180)
+            (done if (r and r.returncode == 0) else failed).append(name if (r and r.returncode == 0)
+                                                                   else f"{name}: không dừng được")
+            continue
+        if it["quit"]:
+            res = app_quit(it["quit"])
+            if res.get("ok"):
+                done.append(name)
+                continue
+            failed.append(f"{name}: {res.get('error', 'không thoát được')}")
+            continue
+        okn = 0
+        for pid, nm in it.get("procs") or []:
+            if proc_kill(pid, nm).get("ok"):
+                okn += 1
+        if okn:
+            done.append(name + (f" ({okn} tiến trình)" if okn > 1 else ""))
+        else:
+            failed.append(f"{name}: không dừng được")
+    step("Đang đo lại bộ nhớ…")
+    time.sleep(2.5)
+    after = (mem_summary() or {}).get("used")
+    freed = (before - after) if (before and after and before > after) else 0
+    if done:
+        watch_log("session", f"Kết thúc phiên: đã dừng {len(done)} mục ({', '.join(done[:6])})"
+                             + (f", giải phóng {hd(freed)} RAM" if freed else ""))
+    return {"ok": bool(done), "done": done, "failed": failed[:12], "freed": freed,
+            "error": "" if done else "Không dừng được mục nào."}
+
+
 # ------------------------------------------------------------------ web
 class Handler(BaseHTTPRequestHandler):
     server_version = "DonMac/" + VERSION
@@ -6108,6 +6287,10 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 days = 7
             return self._json(trends(max(1, min(days, 60))))
+        elif self.path == "/api/session":
+            if not self._authed():
+                return self._json({"error": "forbidden"}, 403)
+            self._json(session_scan())
         elif self.path == "/api/reclaim":
             if not self._authed():
                 return self._json({"error": "forbidden"}, 403)
@@ -6255,6 +6438,8 @@ class Handler(BaseHTTPRequestHandler):
             if u.startswith("x-apple.systempreferences:"):
                 run(["open", u], 10)
             self._json({"ok": True})
+        elif path == "/api/end_session":
+            self._json(end_session(list(body.get("keys", []))))
         elif path == "/api/reveal_path":
             p = expand(str(body.get("path", "")))
             if p.startswith(HOME) and os.path.lexists(p):
@@ -6568,7 +6753,8 @@ padding:12px 18px;border-radius:12px;max-width:min(640px,92vw);box-shadow:0 8px 
       <label class="mut"><input type="checkbox" id="asys"> Ẩn tiến trình hệ thống</label>
       <label class="mut" title="Đo thưa hơn và bỏ phép đo tốn CPU nhất, để chính Spotless Mac nhẹ đi"><input type="checkbox" id="alight"> Chế độ tiết kiệm</label>
       <span class="mut" id="astamp"></span>
-      <button id="apause" style="margin-left:auto">⏸ Tạm dừng</button>
+      <button id="assion" style="margin-left:auto">🏁 Kết thúc phiên</button>
+      <button id="apause">⏸ Tạm dừng</button>
     </div>
     <div id="a-sum"></div><div id="a-sug"></div><div id="a-list"></div>
   </div>
@@ -7113,7 +7299,7 @@ function loadActivity(){
 async function pollActivity(){
   if(AC.busy)return;AC.busy=true;
   try{const r=await api("/api/activity");if(r&&r.groups){AC.data=r;
-    const go=()=>{if(Date.now()-AC.downAt<700)return setTimeout(go,300);renderActivity()};go()}}catch(e){}
+    const go=()=>{if(SS.open)return;if(Date.now()-AC.downAt<700)return setTimeout(go,300);renderActivity()};go()}}catch(e){}
   AC.busy=false;
 }
 const gkey=k=>(AC.data?AC.data.groups:[]).find(g=>g.key===k);
@@ -7146,6 +7332,7 @@ function renderActivity(){
       if(a&&a.kind==="tabs")b=`<button class="small" data-atabs="${esc(a.key)}">${esc(a.label)}</button>`;
       if(a&&a.kind==="open")b=`<button class="small" data-aopen="${esc(a.key)}">${esc(a.label)}</button>`;
       return `<div class="sug"><span>${ic[s.lv]||"💡"}</span><span class="tx">${esc(s.t)}</span>${b}</div>`}).join("")}</div>`:"";
+  if(SS.open){$("a-sug").innerHTML="";$("a-list").innerHTML=sessionHTML();return}
   const q=AC.q.trim().toLowerCase();
   let gs=r.groups.filter(g=>(!AC.hideSys||!g.system)&&(!q||g.label.toLowerCase().includes(q)||g.procs.some(p=>p.name.toLowerCase().includes(q))));
   gs=gs.slice().sort((a,b)=>AC.sort==="cpu"?b.cpu-a.cpu:b.mem-a.mem);
@@ -7235,12 +7422,30 @@ async function loadTabs(key,measure){
 document.addEventListener("pointerdown",()=>{AC.downAt=Date.now()},true);
 document.addEventListener("input",e=>{if(e.target.id==="aq"){AC.q=e.target.value;renderActivity()}});
 document.addEventListener("change",e=>{
+  const sk=e.target.closest("[data-sskey]");
+  if(sk){SS.sel=SS.sel||new Set();e.target.checked?SS.sel.add(sk.dataset.sskey):SS.sel.delete(sk.dataset.sskey);renderActivity();return}
   if(e.target.id==="alight"){LIGHT=e.target.checked;try{localStorage.setItem("donmac.light",LIGHT?"1":"0")}catch(_){}
     OP.power=null;toast(LIGHT?"Đã bật chế độ tiết kiệm":"Đã tắt chế độ tiết kiệm");if(tab==="activity")loadActivity();return}
   if(e.target.id==="asys"){AC.hideSys=e.target.checked;try{localStorage.setItem("donmac.asys",AC.hideSys?"1":"0")}catch(_){}renderActivity()}});
 document.addEventListener("click",async e=>{
   if(tab!=="activity")return;
   const so=e.target.closest("[data-asort]");if(so){AC.sort=so.dataset.asort;try{localStorage.setItem("donmac.asort",AC.sort)}catch(_){}renderActivity();return}
+  if(e.target.closest("#assion")){loadSession();return}
+  if(e.target.closest("#ssClose")){SS.open=false;SS.sel=null;renderActivity();return}
+  if(e.target.closest("#ssAll")){SS.sel=new Set((SS.data.items||[]).map(x=>x.key));renderActivity();return}
+  if(e.target.closest("#ssNone")){SS.sel=new Set();renderActivity();return}
+  if(e.target.closest("#ssGo")){
+    const keys=[...(SS.sel||[])];if(!keys.length)return;
+    const names=(SS.data.items||[]).filter(x=>SS.sel.has(x.key));
+    if(!confirm(`Dừng ${keys.length} mục?\n\n${names.slice(0,10).map(x=>"• "+x.label).join("\n")}${keys.length>10?"\n…":""}\n\nApp có tài liệu chưa lưu sẽ hỏi bạn trước khi thoát.`))return;
+    SS.busy=true;SS.res=null;renderActivity();
+    try{SS.res=await api("/api/end_session",{keys})}catch(_){SS.res={ok:false,error:"Không thực hiện được."}}
+    SS.busy=false;
+    try{SS.data=await api("/api/session")}catch(_){}
+    SS.sel=new Set((SS.data.items||[]).filter(x=>x.on).map(x=>x.key));
+    renderActivity();pollActivity();
+    if(SS.res.ok)toast(`✅ Đã dừng ${SS.res.done.length} mục${SS.res.freed?` · giải phóng ${human(SS.res.freed)}`:""}`);
+    return}
   if(e.target.closest("#apause")){AC.paused=!AC.paused;if(!AC.paused)pollActivity();renderActivity();return}
   if(e.target.closest("#amore")){AC.more=true;renderActivity();return}
   const mm=e.target.closest("[data-amem]");if(mm){AC.memOpen=AC.memOpen===mm.dataset.amem?"":mm.dataset.amem;renderActivity();return}
@@ -7274,6 +7479,45 @@ document.addEventListener("click",async e=>{
   const op=e.target.closest("[data-aopen]");if(op){AC.open.add(op.dataset.aopen);renderActivity();const el=document.querySelector(`[data-agrp="${CSS.escape(op.dataset.aopen)}"]`);if(el)el.scrollIntoView({block:"start",behavior:"smooth"});return}
   const gr=e.target.closest("[data-agrp]");if(gr){const k2=gr.dataset.agrp;AC.open.has(k2)?AC.open.delete(k2):AC.open.add(k2);renderActivity();return}
 });
+
+/* ---- 008: kết thúc phiên làm việc */
+const SS={open:false,data:null,sel:null,busy:false,res:null};
+async function loadSession(){
+  SS.open=true;SS.res=null;SS.data=null;renderActivity();
+  try{SS.data=await api("/api/session")}catch(e){SS.data={items:[],error:1}}
+  if(SS.data&&!SS.sel)SS.sel=new Set(SS.data.items.filter(x=>x.on).map(x=>x.key));
+  renderActivity();
+}
+function sessionHTML(){
+  if(!SS.data)return `<div class="card"><span class="spin"></span>Đang tìm những gì còn sót lại sau phiên làm việc…</div>`;
+  const d=SS.data,items=d.items||[];
+  const sel=SS.sel||new Set();
+  const pick=items.filter(x=>sel.has(x.key));
+  const mem=pick.reduce((a,x)=>a+(x.mem||0),0),cpu=pick.reduce((a,x)=>a+(x.cpu||0),0);
+  let h=`<div class="card"><h2>🏁 Kết thúc phiên làm việc</h2>
+    <p class="k">Thoát một app không có nghĩa là mọi thứ nó mở đã tắt: máy ảo, daemon build và tiến trình con thường sống tiếp,
+      giữ RAM và làm nóng máy. Đây là những thứ còn sót lại — tick cái nào cần dừng rồi bấm một nút.</p>
+    ${items.length?`<div class="verd"><b>Chọn ${pick.length}/${items.length} mục</b> · giải phóng khoảng <b style="color:var(--safe)">${human(mem)}</b> RAM${cpu>=5?` và <b>${num(cpu,0)}%</b> CPU (máy sẽ mát hơn)`:""}.
+      <button class="small" style="margin-left:0" id="ssGo" ${SS.busy?"disabled":""}>${SS.busy?"Đang dừng…":"Dừng "+pick.length+" mục đã chọn"}</button>
+      <button class="link" id="ssAll">Chọn tất cả</button><button class="link" id="ssNone">Bỏ chọn</button>
+      <button class="link" id="ssClose">Đóng</button></div>`
+    :`<p class="mut">Không còn gì sót lại 🎉 Máy đang sạch sau phiên làm việc. <button class="link" id="ssClose">Đóng</button></p>`}
+    ${SS.res?`<div class="aflag ${SS.res.ok?"warn":"bad"}">${SS.res.ok?`✅ Đã dừng: ${esc(SS.res.done.join(", "))}.${SS.res.freed?` Giải phóng ${esc(human(SS.res.freed))} RAM.`:""}`:"⚠️ "+esc(SS.res.error||"")}
+      ${SS.res.failed&&SS.res.failed.length?`<div class="mut">Không dừng được: ${esc(SS.res.failed.join("; "))}</div>`:""}</div>`:""}</div>`;
+  for(const c of ["stuck","vm","build","orphan","idle"]){
+    const rows=items.filter(x=>x.cat===c);
+    if(!rows.length)continue;
+    const [title,note]=d.cats[c];
+    h+=`<div class="card"><h2>${esc(title)}</h2><p class="k">${esc(note)}</p>
+      ${rows.map(x=>`<label class="ock" style="grid-template-columns:18px 1fr auto;cursor:pointer">
+        <input type="checkbox" data-sskey="${esc(x.key)}" ${sel.has(x.key)?"checked":""}>
+        <div><b>${esc(x.label)}</b>${x.owner?` <span class="mut">· của ${esc(x.owner)}</span>`:""}
+          ${x.quit?`<span class="badge b-info">thoát app</span>`:x.cmd?`<span class="badge b-info">lệnh</span>`:`<span class="badge b-review">buộc dừng</span>`}
+          <p>${esc(x.what)} ${esc(x.why)}</p><p class="fx">👉 ${esc(x.how)}</p></div>
+        <div class="r" style="white-space:nowrap">${x.mem?`<b>${human(x.mem)}</b>`:""}${x.cpu>=1?`<div class="mut">${num(x.cpu,0)}% CPU</div>`:""}</div></label>`).join("")}</div>`;
+  }
+  return h;
+}
 
 /* ================= 005: Pin & tối ưu ================= */
 const OP={sub:"power",timer:null,power:null,checks:null,startup:null,watch:null,trends:null,days:7,menuBusy:false};

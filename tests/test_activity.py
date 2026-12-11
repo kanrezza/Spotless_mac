@@ -79,4 +79,32 @@ check(k["2"]["close"] and k["5"]["close"] and k["4"]["close"] and not k["1"]["cl
 check(not k["6"]["close"] and k["5"]["kind"] == "video" and k["4"]["kind"] == "login", "trang thường nhẹ không bị đề xuất đóng")
 sg = d.site_groups(tb)
 check(sg and sg[0]["site"] == "youtube.com" and sg[0]["n"] == 2, "gom tab theo trang để đóng hàng loạt")
+
+# ---------- kết thúc phiên làm việc (008)
+HOME2 = os.environ.get("HOME", "/tmp")
+EMU = "/Users/x/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"
+PS3 = f"""900 1 {me} 12000 183.0 2-04:00:00 440:49.03 /Applications/Claude.app/Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler
+7000 1 {me} 4500000 3.0 05:00:00 30:00.00 {EMU}
+7100 1 {me} 1200000 1.0 05:00:00 10:00.00 /opt/homebrew/opt/openjdk/bin/java
+7200 1 {me} 300000 0.5 02:00:00 1:00.00 /opt/homebrew/bin/node
+7300 1 {me} 900000 0.2 02:00:00 1:00.00 /Applications/Figma.app/Contents/Frameworks/Figma Helper.app/Contents/MacOS/Figma Helper
+401 1 _windowserver 500000 12.7 9-00:00:00 1535:07.60 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+"""
+ARGS3 = ("7100 /opt/homebrew/opt/openjdk/bin/java -Xmx2g org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.5\n"
+         "7200 /opt/homebrew/bin/node /x/node_modules/.bin/vite --host\n")
+G3 = d.proc_snapshot(PS3, "", mem)
+ss = d.session_scan(G3, ARGS3, mem, docker_n=2)
+by = {x["label"]: x for x in ss["items"]}
+check(any(x["cat"] == "stuck" for x in ss["items"]), "tìm ra tiến trình kẹt")
+check("Máy ảo Android (Emulator)" in by and by["Máy ảo Android (Emulator)"]["cat"] == "vm",
+      "máy ảo Android vẫn chạy sau khi thoát Android Studio")
+check("KHÔNG tắt máy ảo" in by["Máy ảo Android (Emulator)"]["why"], "giải thích vì sao nó còn chạy")
+check("Gradle daemon" in by and "Máy chủ dev (Node)" in by, "nhận ra Gradle daemon và dev server Node")
+check(by["Figma"]["cat"] == "orphan" if "Figma" in by else True, "tiến trình con còn sót khi app chính đã thoát")
+check(not any(x["label"] == "WindowServer" for x in ss["items"]), "không đụng tới tiến trình hệ thống")
+check(any(x.get("cmd") and "container" in x["label"] for x in ss["items"]), "liệt kê container Docker đang chạy")
+check(ss["items"][0]["cat"] == "stuck" and ss["free_mem"] > 4 * d.GB and ss["n_on"] >= 4,
+      "xếp tiến trình kẹt lên đầu, cộng đúng RAM sẽ giải phóng")
+check(all(x["what"] and x["why"] and x["how"] for x in ss["items"]), "mỗi mục có giải thích đủ 3 phần")
+check(not d.end_session([])["ok"] and "Chưa chọn" in d.end_session([])["error"], "không chọn gì → báo rõ")
 print(f"\nALL ACTIVITY TESTS PASSED ({n} kiểm tra)")

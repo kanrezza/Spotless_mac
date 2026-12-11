@@ -19,6 +19,7 @@ MAIN = f"""{victim.pid} 1 {me} 12000 171.2 2-04:00:00 440:49.03 {CH}
 0 0 root 0 8.9 9-00:00:00 1352:03.10 kernel_task
 5000 1 {me} 150000 0.5 00:10:00 0:03.00 /opt/homebrew/bin/node
 7000 1 {me} 5000000 0.0 05:00:00 1:00.00 /Users/x/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64
+7100 1 {me} 1200000 1.0 05:00:00 10:00.00 /usr/bin/java
 7100 1 {me} 860000 0.0 05:00:00 1:00.00 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
 """
 ARGS = "41983 x --type=renderer\n41924 x --type=renderer --extension-process\n"
@@ -144,6 +145,12 @@ d.log_history([{"t": int(_t.time()) - 600, "label": "node_modules (dự án cũ)
                 "path": "~/Projects/cu/node_modules", "mode": "trash", "kind": "path", "src": "manual",
                 "batch": "demo1234", "moved": [[os.path.join(H, "Projects/cu/node_modules"), os.path.join(d.TRASH, "node_modules")]]}])
 os.makedirs(d.TRASH, exist_ok=True); os.makedirs(os.path.join(d.TRASH, "node_modules"), exist_ok=True)
+# 008: thêm vài thứ "còn sót lại sau phiên làm việc" vào dữ liệu giả
+_orig_args = d.proc_args
+d.proc_args = lambda text=None: {7100: "/usr/bin/java -Xmx2g org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.5",
+                                 7000: "/Users/x/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -avd Pixel"}
+_orig_sess = d.session_scan
+d.session_scan = lambda groups=None, args_text=None, mem=None, docker_n=None: _orig_sess(groups, None, mem, 2)
 d.browser_tabs = fake_tabs
 d.tabs_close_many = fake_many
 d.tab_action = fake_act
